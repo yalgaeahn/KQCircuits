@@ -37,6 +37,7 @@ import logging
 
 from kqcircuits.defaults import SRC_PATHS, kqc_library_names, excluded_module_names
 from kqcircuits.pya_resolver import pya
+from kqcircuits.util.source_path_helper import resolve_module_path
 
 
 _kqc_libraries = {}  # dictionary {library name: (library, library path relative to kqcircuits)}
@@ -284,8 +285,6 @@ def _get_all_pcell_classes(reload=False, path="", skip_modules=False):
     pcell_classes = []
 
     for src in SRC_PATHS:
-        pkg = src.parts[-1]
-
         if path == "":
             library_src_paths = [f for f in src.iterdir() if f.is_dir() and f.name not in _excluded_paths]
         else:
@@ -300,8 +299,7 @@ def _get_all_pcell_classes(reload=False, path="", skip_modules=False):
                 if module_name in skip_list:
                     continue
                 # Get the module path starting from the "pkg" directory below project root directory.
-                import_path_parts = mp.parts[::-1][mp.parts[::-1].index(pkg) :: -1]
-                import_path = ".".join(import_path_parts)[:-3]  # the -3 is for removing ".py" from the path
+                import_path = resolve_module_path(mp, [src])
 
                 module = importlib.import_module(import_path)
                 if reload:

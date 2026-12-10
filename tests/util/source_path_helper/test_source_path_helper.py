@@ -100,3 +100,48 @@ def _create_kqcircuits_source_root(tmp_path):
     kqcircuits_source_root = tmp_path / "KQCircuits" / "klayout_package" / "python" / "kqcircuits"
     kqcircuits_source_root.mkdir(parents=True, exist_ok=True)
     return kqcircuits_source_root.resolve()
+
+
+def test_project_packages_are_discovered_without_output_folders(tmp_path):
+    primary = _create_kqcircuits_source_root(tmp_path)
+    projects = tmp_path / 'projects'
+    projects.mkdir()
+    (projects / '__init__.py').touch()
+    for name in ('coursework_sqnl', 'another_project'):
+        project = projects / name
+        project.mkdir()
+        (project / '__init__.py').touch()
+    (projects / 'simulation_outputs').mkdir()
+    assert get_scdevice_source_paths(primary) == [
+        projects / 'another_project', projects / 'coursework_sqnl'
+    ]
+
+
+def test_nested_project_paths_keep_the_full_package_name(tmp_path):
+    projects = tmp_path / 'projects'
+    projects.mkdir()
+    (projects / '__init__.py').touch()
+    for name in ('coursework_sqnl', 'another_project'):
+        source = projects / name
+        source.mkdir()
+        (source / '__init__.py').touch()
+        module = source / 'chips' / 'chip.py'
+        module.parent.mkdir()
+        module.touch()
+        expected = f'projects.{name}.chips.chip'
+        assert resolve_module_path(module, [source]) == expected
+        assert resolve_module_path(f'projects/{name}/chips/chip.py', [source]) == expected
+
+
+def test_nested_project_adds_repository_to_import_path(tmp_path, monkeypatch):
+    from kqcircuits.util.source_path_helper import ensure_source_path_parents_on_sys_path
+    import sys
+
+    projects = tmp_path / 'projects'
+    source = projects / 'coursework_sqnl'
+    source.mkdir(parents=True)
+    (projects / '__init__.py').touch()
+    (source / '__init__.py').touch()
+    monkeypatch.setattr(sys, 'path', [])
+    ensure_source_path_parents_on_sys_path([source])
+    assert sys.path == [str(tmp_path)]

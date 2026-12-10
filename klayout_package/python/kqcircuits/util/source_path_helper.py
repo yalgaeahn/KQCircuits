@@ -72,16 +72,29 @@ def get_scdevice_source_paths(primary_source_path):
 
     scdevice_root = primary_source_path.parent.parent.parent.parent
     scdevice_source_root = (scdevice_root / "scdevice_pcells").resolve()
-    if scdevice_source_root.is_dir():
-        return [scdevice_source_root]
+    source_paths = [scdevice_source_root] if scdevice_source_root.is_dir() else []
+    projects_root = scdevice_root / "projects"
+    if projects_root.is_dir():
+        source_paths.extend(
+            project.resolve()
+            for project in sorted(projects_root.iterdir())
+            if project.is_dir() and (project / "__init__.py").is_file()
+        )
+    return source_paths
 
-    return []
+
+def _package_parent(source_path):
+    """Find the import root, including enclosing Python packages."""
+    parent = Path(source_path).resolve().parent
+    while (parent / "__init__.py").is_file():
+        parent = parent.parent
+    return parent
 
 
 def ensure_source_path_parents_on_sys_path(source_paths):
     """Ensure the parent directory of each source root is importable."""
     for source_path in source_paths:
-        parent = str(Path(source_path).resolve().parent)
+        parent = str(_package_parent(source_path))
         if parent not in sys.path:
             sys.path.insert(0, parent)
 
@@ -95,18 +108,20 @@ def resolve_module_path(path_value, source_paths):
     if candidate_without_suffix.is_absolute():
         resolved_candidate = candidate_without_suffix.resolve()
         for source_path in resolved_source_paths:
-            source_parent = source_path.parent
+            source_parent = _package_parent(source_path)
             try:
+                resolved_candidate.relative_to(source_path)
                 return ".".join(resolved_candidate.relative_to(source_parent).parts)
             except ValueError:
                 continue
     else:
         parts = candidate_without_suffix.parts
         for source_path in resolved_source_paths:
+            package_parts = source_path.relative_to(_package_parent(source_path)).parts
             package_name = source_path.name
             for idx, part in enumerate(parts):
                 if part == package_name:
-                    return ".".join(parts[idx:])
+                    return ".".join((*package_parts, *parts[idx + 1:]))
 
     available_roots = ", ".join(str(path) for path in resolved_source_paths)
     raise ValueError(f"Could not resolve '{path_value}' under configured source roots: {available_roots}")
