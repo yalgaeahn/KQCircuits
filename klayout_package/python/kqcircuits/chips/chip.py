@@ -1,4 +1,4 @@
-﻿# This code is part of KQCircuits
+# This code is part of KQCircuits
 # Copyright (C) 2021 IQM Finland Oy
 #
 # This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public
@@ -25,9 +25,10 @@ import numpy
 from kqcircuits.defaults import (
     default_junction_type,
     default_sampleholders,
-    default_mask_parameters,
     default_bump_parameters,
     default_marker_type,
+    default_tsv_type,
+    frame_sets,
 )
 from kqcircuits.elements.chip_frame import ChipFrame
 from kqcircuits.elements.element import Element
@@ -40,12 +41,11 @@ from kqcircuits.test_structures.junction_test_pads.junction_test_pads import Jun
 from kqcircuits.util.chip_helpers import produce_instance_name_labels
 from kqcircuits.util.groundgrid import insert_ground_grid
 from kqcircuits.util.merge import merge_layout_layers_on_face
-from kqcircuits.util.parameters import Param, pdt, add_parameters_from, add_parameter
+from kqcircuits.util.parameters import Param, pdt, add_parameters_from
 
 
 @add_parameters_from(Tsv, "tsv_type")
 @add_parameters_from(FlipChipConnector, "bump_type")
-@add_parameter(ChipFrame, "box", hidden=True)
 @add_parameters_from(
     ChipFrame,
     "name_mask",
@@ -117,21 +117,51 @@ class Chip(Element):
         unit="μm",
     )
 
-    frames_enabled = Param(pdt.TypeList, "List of face ids (integers) for which a ChipFrame is drawn", [0])
-    frames_marker_dist = Param(pdt.TypeList, "Marker distance from edge for each chip frame", [1500, 1000], unit="[μm]")
-    frames_diagonal_squares = Param(pdt.TypeList, "Number of diagonal marker squares for each chip frame", [10, 2])
-    frames_mirrored = Param(
-        pdt.TypeList, "List of booleans specifying if the frame is mirrored for each chip frame", [False, True]
-    )
-    frames_dice_width = Param(pdt.TypeList, "Dicing street width for each chip frame", [200, 140], unit="[μm]")
-    frames_dice_grid_margin = Param(pdt.TypeList, "Dicing street margin for each chip frame", [100, 100], unit="[μm]")
+    frame_set_name = Param(pdt.TypeString, "Name of the frame defined in stack_info.py", "default_frame_set")
 
-    face_boxes = Param(
-        pdt.TypeShape,
-        "List of chip frame sizes (type DBox) for each face. None uses the chips box parameter.",
-        default=[None, pya.DBox(pya.DPoint(1500, 1500), pya.DPoint(8500, 8500))],
-        hidden=True,
-    )
+    @property
+    def frame_set(self):
+        if self.frame_set_name not in frame_sets:
+            raise ValueError(f"Frame set '{self.frame_set_name}' not found")
+        return frame_sets[self.frame_set_name]
+
+    @property
+    def frames_enabled(self):
+        """Acts as a getter of deprecated parameter. Can be removed when not needed anymore."""
+        return [self.face_ids.index(f) for f in self.frame_set]
+
+    @property
+    def frames_marker_dist(self):
+        """Acts as a getter of deprecated parameter. Can be removed when not needed anymore."""
+        return [f.marker_dist for f in self.frame_set.values()]
+
+    @property
+    def frames_mirrored(self):
+        """Acts as a getter of deprecated parameter. Can be removed when not needed anymore."""
+        return [f.mirrored for f in self.frame_set.values()]
+
+    @property
+    def frames_dice_width(self):
+        """Acts as a getter of deprecated parameter. Can be removed when not needed anymore."""
+        return [f.dice_width for f in self.frame_set.values()]
+
+    @property
+    def frames_dice_grid_margin(self):
+        """Acts as a getter of deprecated parameter. Can be removed when not needed anymore."""
+        return [f.dice_grid_margin for f in self.frame_set.values()]
+
+    @property
+    def face_boxes(self):
+        """Acts as a getter of deprecated parameter. Can be removed when not needed anymore."""
+        return [self.frame_set[f].frame_box if f in self.frame_set else None for f in self.face_ids]
+
+    @property
+    def box(self):
+        """Acts as a getter of deprecated parameter. Can be removed when not needed anymore."""
+        box = pya.DBox()
+        for f in self.frame_set.values():
+            box += f.frame_box
+        return box
 
     def display_text_impl(self):
         # Provide a descriptive text for the cell
@@ -141,7 +171,8 @@ class Chip(Element):
         return self.shape.is_box()
 
     def parameters_from_shape_impl(self):
-        self.box = pya.DBox(0, 0, self.shape.box_dwidth, self.shape.box_dheight)
+        if pya.DBox(0, 0, self.shape.box_dwidth, self.shape.box_dheight) != self.box:
+            raise ValueError("self.shape box dimensions and self.box do not match.")
 
     def transformation_from_shape_impl(self):
         return pya.Trans(self.shape.box_p1)
@@ -259,24 +290,26 @@ class Chip(Element):
 
         This method is called in post_build(). Override this method to produce a different set of chip frames.
         """
-
-        for i, face in enumerate(self.frames_enabled):
-            face = int(face)
-            frame_box = self.get_box(face)
+        for face_id, frame_for_face in self.frame_set.items():
+            if not frame_for_face.frame_enabled:
+                continue
             frame_parameters = self.pcell_params_by_name(
                 ChipFrame,
-                box=frame_box,
-                face_ids=[self.face_ids[face]],
-                dice_width=float(self.frames_dice_width[i]),
-                text_margin=default_mask_parameters[self.face_ids[face]]["text_margin"],
-                marker_dist=float(self.frames_marker_dist[i]),
-                diagonal_squares=int(self.frames_diagonal_squares[i]),
-                marker_types=self.marker_types[i * 4 : (i + 1) * 4],
-                dice_grid_margin=float(self.frames_dice_grid_margin[i]),
+                active_face=self.face_ids.index(face_id),
+                box=frame_for_face.frame_box,
+                dice_width=float(frame_for_face.dice_width),
+                text_margin=frame_for_face.text_margin,
+                marker_dist=float(frame_for_face.marker_dist),
+                marker_types=frame_for_face.marker_types,
+                dice_grid_margin=float(frame_for_face.dice_grid_margin),
             )
 
-            if str(self.frames_mirrored[i]).lower() == "true":  # Accept both boolean and string representation
-                frame_trans = pya.DTrans(frame_box.center()) * pya.DTrans.M90 * pya.DTrans(-frame_box.center())
+            if str(frame_for_face.mirrored).lower() == "true":  # Accept both boolean and string representation
+                frame_trans = (
+                    pya.DTrans(frame_for_face.frame_box.center())
+                    * pya.DTrans.M90
+                    * pya.DTrans(-frame_for_face.frame_box.center())
+                )
             else:
                 frame_trans = pya.DTrans(0, 0)
             self.produce_frame(frame_parameters, frame_trans)
@@ -290,8 +323,8 @@ class Chip(Element):
 
         Returns: pya.DBox box for the specified face
         """
-        box = self.face_boxes[face]
-        return box if box is not None else self.box
+        face_id = self.face_ids[face]
+        return self.frame_set[face_id].frame_box if face_id in self.frame_set else self.box
 
     def get_filter_regions(self, filter_layer_list):
         """Transforms the filter_layer_list into filter_regions dictionary.
@@ -368,7 +401,7 @@ class Chip(Element):
         return FlipChipConnector
 
     def _produce_ground_bumps(
-        self, faces=[0, 1], extra_filter_regions=[], bump_box=None
+        self, extra_filter_regions=[], bump_box=None, active_face=None
     ):  # pylint: disable=dangerous-default-value
         """Produces a grid of indium bumps between given faces.
 
@@ -376,14 +409,18 @@ class Chip(Element):
         """
         logging.info("Starting bump grid generation")
 
+        if active_face is None:
+            active_face = self.active_face
+
         # Count existing bump count for logging purpose
         existing_bump_region = pya.Region()
+        faces = [active_face, self.face_across_vac(self.face_ids[active_face])]
         for face in faces:
             existing_bump_region += pya.Region(self.cell.begin_shapes_rec(self.get_layer("indium_bump", face)))
         existing_bump_count = existing_bump_region.merged().count()
 
         # Specify bump element, filter regions, and locations
-        bump = self.add_element(self._get_ground_bump_element(), face_ids=[self.face_ids[face] for face in faces])
+        bump = self.add_element(self._get_ground_bump_element(), active_face=active_face)
         shape_layers = [("indium_bump", face) for face in faces]
         filter_regions = self.get_filter_regions(
             [("ground_grid_avoidance", face, self.bump_edge_to_metal_gap - self.margin) for face in faces]
@@ -392,7 +429,8 @@ class Chip(Element):
             + extra_filter_regions
         )
         if not bump_box:
-            bump_box = self.get_box(1).enlarged(pya.DVector(-self.edge_from_bump, -self.edge_from_bump))
+            box_intersection = self.get_box(faces[0]) & self.get_box(faces[1])
+            bump_box = box_intersection.enlarged(pya.DVector(-self.edge_from_bump, -self.edge_from_bump))
         locations = self.get_ground_bump_locations(bump_box)
 
         # Produce bump grid
@@ -426,7 +464,7 @@ class Chip(Element):
     def _produce_instance_name_labels(self):
         produce_instance_name_labels(self.cell)
 
-    def produce_launchers(self, sampleholder_type, launcher_assignments=None, enabled=None, face_id=0):
+    def produce_launchers(self, sampleholder_type, launcher_assignments=None, enabled=None, active_face=None):
         """Produces launchers for typical sample holders and sets chip size (``self.box``) accordingly.
 
         This is a wrapper around ``produce_n_launchers()`` to generate typical launcher configurations.
@@ -435,7 +473,7 @@ class Chip(Element):
             sampleholder_type: name of the sample holder type
             launcher_assignments: dictionary of (port_id: name) that assigns a name to some of the launchers
             enabled: list of enabled launchers, empty means all
-            face_id: index of face_ids in which to insert the launchers
+            active_face: reference face to making the launchers
 
         Returns:
             launchers as a dictionary :code:`{name: (point, heading, distance from chip edge)}`
@@ -451,7 +489,7 @@ class Chip(Element):
                 **default_sampleholders[sampleholder_type],
                 launcher_assignments=launcher_assignments,
                 enabled=enabled,
-                face_id=face_id,
+                active_face=active_face,
             )
         return {}
 
@@ -468,7 +506,7 @@ class Chip(Element):
         launcher_frame_gap=None,
         enabled=None,
         chip_box=None,
-        face_id=0,
+        active_face=None,
     ):
         """Produces n launchers at default locations and optionally changes the chip size.
 
@@ -496,7 +534,7 @@ class Chip(Element):
                 ``{i+1: ((n - i + n/4-1) % n) + 1 for i in range(n)}``
             enabled: optional list of enabled launchers
             chip_box: optionally changes the chip size (``self.box``)
-            face_id: index of face_ids in which to insert the launchers
+            active_face: reference face to making the launchers
 
         Returns:
             launchers as a dictionary :code:`{name: (point, heading, distance from chip edge)}`
@@ -505,11 +543,14 @@ class Chip(Element):
         if launcher_frame_gap is None:
             launcher_frame_gap = launcher_gap
 
-        if chip_box is not None:
-            self.box = chip_box
+        if chip_box is not None and chip_box != self.box:
+            raise ValueError("chip_box and self.box do not match.")
+
+        if active_face is None:
+            active_face = self.active_face
 
         if launcher_type == "DC":
-            launcher_cell = self.add_element(LauncherDC, width=launcher_width, face_ids=[self.face_ids[face_id]])
+            launcher_cell = self.add_element(LauncherDC, width=launcher_width, active_face=active_face)
         else:
             launcher_cell = self.add_element(
                 Launcher,
@@ -518,7 +559,7 @@ class Chip(Element):
                 a_launcher=launcher_width,
                 b_launcher=launcher_gap,
                 launcher_frame_gap=launcher_frame_gap,
-                face_ids=[self.face_ids[face_id]],
+                active_face=active_face,
             )
 
         pads_per_side = n
@@ -549,7 +590,7 @@ class Chip(Element):
             pads_per_side,
             sides,
             trans,
-            face_id=face_id,
+            active_face=active_face,
         )
 
     def _insert_launchers(
@@ -565,9 +606,11 @@ class Chip(Element):
         pads_per_side,
         sides,
         trans,
-        face_id,
+        active_face=None,
     ):
         """Inserts launcher cell at predefined parameters and returns launcher cells"""
+        if active_face is None:
+            active_face = self.active_face
         launcher_order_idx, launchers = 0, {}
         for np, dr, tr, si in zip(pads_per_side, dirs, trans, sides):
             for i in range(np):
@@ -594,7 +637,7 @@ class Chip(Element):
                 transf = pya.DCplxTrans(1, dr, False, loc)
                 launcher_inst, launcher_refpoints = self.insert_cell(launcher_cell, transf, name)
                 launcher_inst.set_property("port_id", port_id)
-                self.add_port(name, launcher_refpoints["port"], face_id=face_id)
+                self.add_port(name, launcher_refpoints["port"], face_id=self.face_ids[active_face])
         return launchers
 
     def make_grid_locations(self, box, delta_x=100, delta_y=100, x0=0, y0=0):
@@ -637,38 +680,48 @@ class Chip(Element):
         return self.make_grid_locations(tsv_box, delta_x=self.tsv_grid_spacing, delta_y=self.tsv_grid_spacing)
 
     def _produce_ground_tsvs(
-        self, tsv_box=None, faces=[0, 2], extra_filter_regions=[], **kwargs
+        self, tsv_box=None, extra_filter_regions=[], active_face=None, **kwargs
     ):  # pylint: disable=dangerous-default-value
         """Produces a grid of TSVs between given faces.
 
         The TSVs avoid ground grid avoidance on both faces, and keep a distance to existing elements.
         Args:
             tsv_box: DBox specifying the region that should be filled with TSVs
-            faces: indices of faces in self.face_ids that should have the TSVs
             extra_filter_regions: extra inputs lists to self.get_filter_regions
             kwargs: auxiliary inputs to be passed to self.get_ground_tsv_locations
         Returns: list of DPoint coordinates where a ground TSVs will be placed
         """
-        logging.info(f"Starting TSV grid generation on face(s) {[self.face_ids[face] for face in faces]}")
+        if active_face is None:
+            active_face = self.active_face
+
+        face_ids = [
+            self.face_ids[active_face],
+            self.face_id_across_sub(active_face),
+        ]
+        logging.info(f"Starting TSV grid generation on face(s) {face_ids}")
 
         # Count existing TSV count for logging purpose
         existing_tsv_region = pya.Region()
-        for face in faces:
-            existing_tsv_region += pya.Region(self.cell.begin_shapes_rec(self.get_layer("through_silicon_via", face)))
+        for face_id in face_ids:
+            existing_tsv_region += pya.Region(
+                self.cell.begin_shapes_rec(self.get_layer("through_silicon_via", face_id))
+            )
         existing_tsv_count = existing_tsv_region.merged().count()
-
         # Specify tsv element, filter regions, and locations
-        tsv = self.add_element(Tsv, face_ids=[self.face_ids[face] for face in faces])
-        shape_layers = [("through_silicon_via", face) for face in faces]
+        # override tsv_type is specified in kwargs
+        tsv_type = kwargs.pop("tsv_type", self.tsv_type)
+        tsv = self.add_element(
+            Tsv, active_face=active_face, tsv_type=tsv_type if tsv_type is not None else default_tsv_type
+        )
+        shape_layers = [("through_silicon_via", face_id) for face_id in face_ids]
         filter_regions = self.get_filter_regions(
-            [("ground_grid_avoidance", face, 0) for face in faces]
-            + [("through_silicon_via_avoidance", face, 0) for face in faces]
-            + [("indium_bump", face, self.tsv_edge_to_nearest_element) for face in faces]
-            + [("base_metal_gap_wo_grid", face, self.tsv_edge_to_nearest_element) for face in faces]
-            + [("through_silicon_via", face, self.tsv_edge_to_tsv_edge_separation) for face in faces]
+            [("ground_grid_avoidance", face_id, 0) for face_id in face_ids]
+            + [("through_silicon_via_avoidance", face_id, 0) for face_id in face_ids]
+            + [("indium_bump", face_id, self.tsv_edge_to_nearest_element) for face_id in face_ids]
+            + [("base_metal_gap_wo_grid", face_id, self.tsv_edge_to_nearest_element) for face_id in face_ids]
+            + [("through_silicon_via", face_id, self.tsv_edge_to_tsv_edge_separation) for face_id in face_ids]
             + extra_filter_regions
         )
-
         if tsv_box is None:
             tsv_box = self.box.enlarged(-self.edge_from_tsv)
         locations = self.get_ground_tsv_locations(tsv_box, **kwargs)

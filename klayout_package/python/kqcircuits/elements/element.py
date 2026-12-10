@@ -15,18 +15,19 @@
 # (meetiqm.com/iqm-open-source-trademark-policy). IQM welcomes contributions to the code.
 # Please see our contribution agreements for individuals (meetiqm.com/iqm-individual-contributor-license-agreement)
 # and organizations (meetiqm.com/iqm-organization-contributor-license-agreement).
-
-
 from inspect import isclass
+import math
+import logging
 
-from kqcircuits.defaults import default_layers, default_faces
+from kqcircuits.defaults import default_layers, default_faces, stacks, default_port_layers
+from kqcircuits.layer_config.stack_info import StackInfo
 from kqcircuits.pya_resolver import pya, lay, is_standalone_session
 from kqcircuits.simulations.epr.gui_config import epr_gui_visualised_partition_regions
 from kqcircuits.util.geometry_helper import get_cell_path_length
 from kqcircuits.util.gui_epr_preview import draw_epr_markers
 from kqcircuits.util.library_helper import load_libraries, to_library_name, to_module_name
-from kqcircuits.util.parameters import Param, pdt
-from kqcircuits.util.refpoints import Refpoints
+from kqcircuits.util.parameters import Param, pdt, add_parameters_from
+from kqcircuits.util.refpoints import Refpoints, WaveguideToSimPort
 
 
 def get_refpoints(layer, cell, cell_transf=pya.DTrans(), rec_levels=None):
@@ -43,6 +44,39 @@ def get_refpoints(layer, cell, cell_transf=pya.DTrans(), rec_levels=None):
 
     """
     return Refpoints(layer, cell, cell_transf, rec_levels)
+
+
+def get_all_ports(layout, cell, rec_levels=0, port_layer_list=None):
+    """Returns all text elements defined in port_layer_list. If port_layer_list is None then use default_port_layers
+
+    Args:
+        layout: The layout that contains the layers in port_layer_list
+        cell: cell containing the text elements
+        rec_levels: recursion level when looking for text elements from subcells. Set to 0 to disable recursion.
+        port_layer_list: list of the layers to search in
+
+    Returns:
+        Dictionary of all text elements defined in port_layer_list, their position and properties
+
+    """
+    all_ports = {}
+    if port_layer_list is None:
+        port_layer_dict = {layer_name: default_layers[layer_name] for layer_name in default_port_layers}
+    else:
+        port_layer_dict = {layer_name: default_layers[layer_name] for layer_name in port_layer_list}
+    for layer_name, layer in port_layer_dict.items():
+        shapes_iter = pya.RecursiveShapeIterator(cell.layout(), cell, layout.layer(layer))
+        if rec_levels is not None:
+            shapes_iter.max_depth = rec_levels
+        while not shapes_iter.at_end():
+            shape = shapes_iter.shape()
+            if shape.is_text():
+                all_ports[shape.dtext.string] = {
+                    "pos": pya.DPoint(shape.dtext.x, shape.dtext.y),
+                    "properties": shape.properties() if hasattr(shape, "properties") else {},
+                }
+            shapes_iter.next()
+    return all_ports
 
 
 def insert_cell_into(
@@ -122,6 +156,24 @@ def parameter_order_key(key):
     return 0, param_name
 
 
+def set_default_stack(stack_name: str, active_face: int = 0, active_face_id: str | None = None):
+    """Shorthand decorator to set ``stack_name``, ``face_ids`` and ``active_face`` parameters.
+
+    ``face_ids`` is taken from the phyiscal order of face ids in the stack definition. The active face can either be
+    set by the integer index ``active_face``, or by the face id string ``active_face_id``. If neither are supplied, the
+    lowest order face is used.
+
+    Args:
+        stack_name: the stack name in default_stacks to use by default for this element
+        active_face: default active face index to use for this element. Defaults to 0.
+        active_face_id: default active face id string to use. If supplied, ``active_face`` is ignored.
+    """
+    face_ids = stacks[stack_name].physical_order_face_ids
+    if active_face_id is not None:
+        active_face = face_ids.index(active_face_id)
+    return add_parameters_from(Element, stack_name=stack_name, face_ids=face_ids, active_face=active_face)
+
+
 class Element(pya.PCellDeclarationHelper):
     """Element PCell declaration.
 
@@ -139,6 +191,7 @@ class Element(pya.PCellDeclarationHelper):
     r = Param(pdt.TypeDouble, "Turn radius", 100, unit="μm")
     margin = Param(pdt.TypeDouble, "Margin of the protection layer", 5, unit="μm")
     face_ids = Param(pdt.TypeList, "Chip face IDs list", ["1t1", "2b1", "1b1", "2t1"])
+    active_face = Param(pdt.TypeInt, "Active face when procession element", 0)
     display_name = Param(pdt.TypeString, "Name displayed in GUI (empty for default)", "")
     protect_opposite_face = Param(
         pdt.TypeBoolean,
@@ -149,6 +202,7 @@ class Element(pya.PCellDeclarationHelper):
     opposing_face_id_groups = Param(
         pdt.TypeList, "Opposing face ID groups (list of lists)", [["1t1", "2b1"]], hidden=True
     )
+    stack_name = Param(pdt.TypeString, "Name of the stack defined in stack_info.py", "default_stack")
     duplicate_face_ids = Param(
         pdt.TypeList,
         "Duplicate face IDs (list of lists), where the first face of each group is copied into other faces",
@@ -290,6 +344,12 @@ class Element(pya.PCellDeclarationHelper):
         refp = get_refpoints(layout.layer(default_layers["refpoints"]), cell, refpoint_transform, rec_levels)
         return cell, refp
 
+    @property
+    def stack(self) -> StackInfo:
+        if self.stack_name not in stacks:
+            raise ValueError(f"No stack named {self.stack_name} was found")
+        return stacks[self.stack_name]
+
     def add_element(self, cls, **parameters):
         """Create a new cell for the given element in this layout.
 
@@ -300,6 +360,7 @@ class Element(pya.PCellDeclarationHelper):
         Returns:
            the created cell
         """
+        parameters["active_face"] = parameters.get("active_face", self.active_face)
         parameters = self.pcell_params_by_name(cls, **parameters)
         return cls.create(self.layout, library=self.LIBRARY_NAME, **parameters)
 
@@ -348,7 +409,7 @@ class Element(pya.PCellDeclarationHelper):
                 self.refpoints[new_name] = pos
         return cell_inst, refpoints_abs
 
-    def face(self, face_id=0):
+    def face(self, face_id=None):
         """Returns the face dictionary corresponding to face_id.
 
         The face dictionary contains key "id" for the face ID and keys for all the available layers in that face.
@@ -356,7 +417,49 @@ class Element(pya.PCellDeclarationHelper):
         Args:
             face_id: name or index of the face, default=0
         """
+        if face_id is None:
+            face_id = self.active_face
         return default_faces[resolve_face(face_id, self.face_ids)]
+
+    def face_id_across_vac(self, face=None):
+        if face is None:
+            face = self.active_face
+        return self.stack.get_face_info(resolve_face(face, self.face_ids)).face_id_across_vacuum
+
+    def face_across_vac(self, face=None):
+        face_id = self.face_id_across_vac(face)
+        if face_id is None:
+            return None
+        return self.face_ids.index(face_id)
+
+    def face_id_across_sub(self, face=None):
+        if face is None:
+            face = self.active_face
+        return self.stack.get_face_info(resolve_face(face, self.face_ids)).face_id_across_substrate
+
+    def face_across_sub(self, face=None):
+        face_id = self.face_id_across_sub(face)
+        if face_id is None:
+            return None
+        return self.face_ids.index(face_id)
+
+    def get_face_above(self, face=None):
+        if face is None:
+            face = self.active_face
+        face_id = resolve_face(face, self.face_ids)
+        order = self.stack.physical_order_face_ids
+        if face_id == order[-1]:
+            raise ValueError(f"Current face_id {face_id} is the highest face")
+        return self.face_ids.index(order[order.index(face_id) + 1])
+
+    def get_face_below(self, face=None):
+        if face is None:
+            face = self.active_face
+        face_id = resolve_face(face, self.face_ids)
+        order = self.stack.physical_order_face_ids
+        if face_id == order[0]:
+            raise ValueError(f"Current face_id {face_id} is the lowest face")
+        return self.face_ids.index(order[order.index(face_id) - 1])
 
     def pcell_params_by_name(self, cls=None, **parameters):
         """Give PCell parameters as a dictionary.
@@ -384,7 +487,7 @@ class Element(pya.PCellDeclarationHelper):
         p = {k: self.__getattribute__(k) for k in keys if k != "refpoints"}  # pylint: disable=unnecessary-dunder-call
         return {**p, **parameters}
 
-    def add_port(self, name, pos, direction=None, face_id=0):
+    def add_port(self, name, pos, direction=None, face_id=None, a=None, b=None, **port_properties):
         """Add a port location to the list of reference points as well as ports layer for netlist extraction
 
         Args:
@@ -396,8 +499,22 @@ class Element(pya.PCellDeclarationHelper):
                 added.
             face_id: name or index of the face, default=0
         """
+        if face_id is None:
+            face_id = self.active_face
         text = pya.DText(name, pos.x, pos.y)
-        self.cell.shapes(self.get_layer("ports", face_id)).insert(text)
+
+        if hasattr(pya, "DTextWithProperties"):  # Klayout version 0.28 and 0.29 don't have DTextWithProperties
+            props = {
+                "face_id": face_id if isinstance(face_id, str) else self.face_ids[face_id],
+                "a": a if a is not None else self.a,
+                "b": b if b is not None else self.b,
+                **port_properties,
+            }
+            prop_id = self.layout.properties_id(props)
+            text_with_props = pya.DTextWithProperties(text, prop_id)
+            self.cell.shapes(self.get_layer("ports", face_id)).insert(text_with_props)
+        else:
+            self.cell.shapes(self.get_layer("ports", face_id)).insert(text)
 
         port_name = name if "port" in name else ("port_" + name if name else "port")
         self.refpoints[port_name] = pos
@@ -494,13 +611,10 @@ class Element(pya.PCellDeclarationHelper):
             etch_shape = pya.Region(self.cell.begin_shapes_rec(self.get_layer("ground_grid_avoidance"))).merged()
             etch_shape.size((self.etch_opposite_face_margin - self.margin) / self.layout.dbu)
             protection = etch_shape.sized(self.margin / self.layout.dbu)
-            face = self.face_ids[0]
-            for group in self.opposing_face_id_groups:
-                if face in group:
-                    for other_face in group:
-                        if other_face != face:
-                            self.cell.shapes(self.get_layer("base_metal_gap_wo_grid", other_face)).insert(etch_shape)
-                            self.cell.shapes(self.get_layer("ground_grid_avoidance", other_face)).insert(protection)
+            opposite_face = self.face_id_across_vac()
+            if opposite_face is not None:
+                self.cell.shapes(self.get_layer("base_metal_gap_wo_grid", opposite_face)).insert(etch_shape)
+                self.cell.shapes(self.get_layer("ground_grid_avoidance", opposite_face)).insert(protection)
 
     def duplicate_face_impl(self):
         """Duplicates the shapes from one face to others, if the ``duplicate_face_ids`` is enabled."""
@@ -546,16 +660,19 @@ class Element(pya.PCellDeclarationHelper):
         """See `get_refpoints`."""
         return get_refpoints(self.layout.layer(default_layers["refpoints"]), cell, cell_transf, rec_levels)
 
-    def get_layer(self, layer_name, face_id=0):
+    def get_layer(self, layer_name, face_id=None):
         """Returns the specified Layer object.
 
         Args:
             layer_name: layer name text
             face_id: Name or index of the face to use, default=0
         """
-        if (face_id == 0) and (layer_name not in self.face(0)):
+        if face_id is None:
+            face_id = self.active_face
+        if layer_name in default_layers:
             return self.layout.layer(default_layers[layer_name])
-        return self.layout.layer(self.face(face_id)[layer_name])
+        else:
+            return self.layout.layer(self.face(face_id)[layer_name])
 
     @staticmethod
     def _create_cell(elem_cls, layout, library=None, **parameters) -> pya.Cell:
@@ -644,7 +761,7 @@ class Element(pya.PCellDeclarationHelper):
         text_inst.set_property("error_on_cell_position", str(position))
         raise ValueError(error_msg)
 
-    def add_protection(self, shape, face_id=0):
+    def add_protection(self, shape, face_id=None, protect_opposite_face=None):
         """Add ground grid avoidance shape on given face (and on opposing face if self.protect_opposite_face is True).
         Use this function to protect signal carrying elements that typically include some metal between gaps.
         Do not use this function with pure flip-chip connectors, TSVs, or airbridges that doesn't include metal gaps.
@@ -652,22 +769,44 @@ class Element(pya.PCellDeclarationHelper):
         Args:
              shape: The shape (Region, DPolygon, etc.) to add to ground_grid_avoidance layer
              face_id: Name or index of the primary face of ground_grid_avoidance layer, default=0
+             protect_opposite_face: If the opposite face should have ground grid avoidance
         """
-        face = resolve_face(face_id, self.face_ids)
-        self.cell.shapes(self.get_layer("ground_grid_avoidance", face)).insert(shape)
-        if self.protect_opposite_face:
-            for group in self.opposing_face_id_groups:
-                if face in group:
-                    for other_face in group:
-                        if other_face != face:
-                            self.cell.shapes(self.get_layer("ground_grid_avoidance", other_face)).insert(shape)
+        if face_id is None:
+            face_id = self.active_face
+        face_id = resolve_face(face_id, self.face_ids)
+        self.cell.shapes(self.get_layer("ground_grid_avoidance", face_id)).insert(shape)
+        if protect_opposite_face is None:
+            protect_opposite_face = self.protect_opposite_face
+        if protect_opposite_face:
+            if self.stack.ml_stack is not None:
+                if face_id in self.stack.ml_stack:
+                    if face_id not in self.stack.ml_stack[-2:]:
+                        face_above = self.get_face_above(face_id)
+                        self.cell.shapes(self.get_layer("ground_grid_avoidance", self.face_ids[face_above])).insert(
+                            shape
+                        )
+                    if face_id != self.stack.ml_stack[0]:
+                        face_below = self.get_face_below(face_id)
+                        self.cell.shapes(self.get_layer("ground_grid_avoidance", self.face_ids[face_below])).insert(
+                            shape
+                        )
+                elif self.stack.get_face_info(face_id).face_id_across_vacuum is not None:
+                    opposite_face_id = self.face_id_across_vac(face_id)
+                    self.cell.shapes(self.get_layer("ground_grid_avoidance", opposite_face_id)).insert(shape)
+
+            elif self.stack.get_face_info(face_id).face_id_across_vacuum is not None:
+                opposite_face_id = self.face_id_across_vac(face_id)
+                self.cell.shapes(self.get_layer("ground_grid_avoidance", opposite_face_id)).insert(shape)
 
     @classmethod
-    def get_sim_ports(cls, simulation):  # pylint: disable=unused-argument
+    def get_sim_ports(cls, simulation, rec_levels=1):
         """List of RefpointToSimPort objects defining which refpoints
         should be turned to simulation ports for the given element class
 
-        Returns empty list if not implemented for Element subclass.
+        If not implemented for Element subclass, returns WaveguideToSimPort objects
+        for each port in get_all_ports() which has a port_*_corner refpoint indicating its direction.
+
+
         When implementing this method, the best practice is for this method
         to have no "side effects", that is all code contained within this method
         should only serve to derive the list of RefpointToSimPort objects and nothing
@@ -678,8 +817,44 @@ class Element(pya.PCellDeclarationHelper):
             simulation: Simulation object where a cell of this element class is placed.
                 Use this argument if you need to decide certain arguments
                 for RefpointToSimPort objects based on simulation's parameters
+            rec_levels: recursion level when looking for refpoints from subcells. Defaults to 1.
 
         Returns:
-            List of RefpointToSimPort objects, empty list by default
+            List of RefpointToSimPort objects
         """
-        return []
+
+        def _get_side(x: float, y: float) -> str:
+            """Returns the side of simulation box a vector is pointing to"""
+            sides = ["right", "top", "left", "bottom"]
+            return sides[math.floor(((math.atan2(y, x) + math.pi / 4) % (2 * math.pi)) / (math.pi / 2))]
+
+        ports = get_all_ports(simulation.layout, simulation.cell, rec_levels=rec_levels)
+        refpoint_layer = simulation.layout.layer(default_layers["refpoints"])
+        refpoints = get_refpoints(refpoint_layer, simulation.cell, rec_levels=rec_levels).dict()
+
+        warn_klayout_version = True
+        sim_ports = []
+        for port_id, port_data in ports.items():
+            port_name = f"port_{port_id}"
+            port_corner = f"{port_name}_corner"
+            port_prop = port_data["properties"]
+            if port_corner not in refpoints:
+                continue
+            if not port_prop:
+                # Check klayout version, if outdated, print this message
+                if warn_klayout_version and not hasattr(pya, "DTextWithProperties"):
+                    warn_klayout_version = False
+                    logging.warning(
+                        "You are attempting to call non-overloaded 'get_sim_ports' function "
+                        f"on {cls.__name__} element using an outdated KLayout (< 0.30), which is not supported. "
+                        "You can either update klayout pip library, or you can overload 'get_sim_ports' "
+                        "to implement your own functionality."
+                    )
+                continue
+
+            face = simulation.face_ids.index(port_prop["face_id"])
+            side_v = refpoints[port_corner] - refpoints[port_name]
+            side = _get_side(side_v.x, side_v.y)
+            sim_ports.append(WaveguideToSimPort(port_name, a=port_prop["a"], b=port_prop["b"], face=face, side=side))
+
+        return sim_ports

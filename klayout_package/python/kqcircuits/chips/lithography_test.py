@@ -24,9 +24,10 @@ from kqcircuits.chips.chip import Chip
 from kqcircuits.test_structures.stripes_test import StripesTest
 from kqcircuits.test_structures.stripes_test_increasing_width import StripesTestIncreasingWidth
 from kqcircuits.test_structures.cross_test import CrossTest
-from kqcircuits.util.parameters import Param, pdt
+from kqcircuits.util.parameters import Param, pdt, add_parameters_from
 
 
+@add_parameters_from(Chip, frame_set_name="single_face_set")
 class LithographyTest(Chip):
     """Optical lithography test chip.
 
@@ -39,10 +40,10 @@ class LithographyTest(Chip):
 
     def build(self):
         cell_horizontal_1, cell_vertical_1, cell_diagonal_1 = self.create_pattern(
-            num_stripes=20, length=100, min_width=1, max_width=15, step=1, spacing=1, face_id=self.face_ids[0]
+            num_stripes=20, length=100, min_width=1, max_width=15, step=1, spacing=1
         )
         cell_horizontal_2, cell_vertical_2, cell_diagonal_2 = self.create_pattern(
-            num_stripes=20, length=100, min_width=1, max_width=15, step=1, spacing=5, face_id=self.face_ids[0]
+            num_stripes=20, length=100, min_width=1, max_width=15, step=1, spacing=5
         )
         self.insert_cell(cell_horizontal_1, pya.DCplxTrans(1, 0, False, 2000, 6500))
         self.insert_cell(cell_horizontal_1, pya.DCplxTrans(1, 0, False, 3000, 6500))
@@ -57,7 +58,9 @@ class LithographyTest(Chip):
         self.insert_cell(cell_diagonal_2, pya.DCplxTrans(1, 0, False, 3100, 1500))
         self.insert_cell(cell_diagonal_2, pya.DCplxTrans(1, 0, False, 6100, 1500))
 
-    def create_pattern(self, num_stripes, length, min_width, max_width, step, spacing, face_id):
+    def create_pattern(self, num_stripes, length, min_width, max_width, step, spacing, active_face=None):
+        if active_face is None:
+            active_face = self.active_face
         first_stripes_width = 2 * num_stripes * min_width
         cell_horizontal = self.layout.create_cell("Stripes")
         cell_vertical = self.layout.create_cell("Stripes")
@@ -74,7 +77,7 @@ class LithographyTest(Chip):
                     stripe_width=width,
                     stripe_length=length,
                     stripe_spacing=spacing * width,
-                    face_ids=[face_id],
+                    active_face=active_face,
                 )
                 stripe_row_width = n_stripes * (width + spacing * width) - spacing * width
             elif self.stripe_test == "stripe_test_increasing_width":
@@ -86,7 +89,7 @@ class LithographyTest(Chip):
                     stripe_step=width,
                     stripe_length=length,
                     stripe_spacing=spacing * width,
-                    face_ids=[face_id],
+                    active_face=active_face,
                 )
                 stripe_row_width = sum(spacing * width + (i + 1) * width for i in range(n_stripes))
             # calculate the number of cross alignment marker
@@ -96,7 +99,7 @@ class LithographyTest(Chip):
                 num_crosses = (stripe_row_width - 45) // 100 + 2
 
             cross_cell = self.add_element(
-                CrossTest, num_crosses=int(num_crosses), cross_spacing=100, face_ids=[face_id]
+                CrossTest, num_crosses=int(num_crosses), cross_spacing=100, active_face=active_face
             )
 
             # horizontal

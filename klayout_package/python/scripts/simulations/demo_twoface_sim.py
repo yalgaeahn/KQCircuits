@@ -24,10 +24,8 @@ from kqcircuits.simulations.simulation import Simulation
 from kqcircuits.util.parameters import add_parameters_from
 from kqcircuits.chips.demo_twoface import DemoTwoface
 from kqcircuits.simulations.export.ansys.ansys_export import export_ansys
-from kqcircuits.simulations.export.simulation_export import export_simulation_oas
 from kqcircuits.util.export_helper import (
     create_or_empty_tmp_directory,
-    open_with_klayout_or_default_application,
     get_active_or_new_layout,
 )
 
@@ -35,7 +33,7 @@ from kqcircuits.util.export_helper import (
 # This script is to demonstrate a full flip-chip simulation export.
 # First, we introduce the simulation class that is inherited from Simulation.
 # Second, we process the export script.
-@add_parameters_from(Simulation, face_stack=["1t1", "2b1", []], substrate_box=DemoTwoface.face_boxes)
+@add_parameters_from(Simulation, face_stack=["1t1", "2b1", []], substrate_box=DemoTwoface().face_boxes)
 class DemoTwofaceSim(Simulation):
 
     def build(self):
@@ -94,6 +92,3 @@ simulations = [DemoTwofaceSim(layout, **sim_parameters)]
 
 # Export Ansys files
 export_ansys(simulations, **export_parameters)
-
-# Write and open oas file
-open_with_klayout_or_default_application(export_simulation_oas(simulations, dir_path))

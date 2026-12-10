@@ -22,7 +22,8 @@ import logging
 import os.path
 from os import cpu_count
 
-from kqcircuits.defaults import default_layers, default_netlist_breakdown, default_faces
+from kqcircuits.defaults import default_layers, default_netlist_breakdown, default_faces, frame_sets
+from kqcircuits.elements.element import get_all_ports
 from kqcircuits.pya_resolver import pya
 from kqcircuits.util.geometry_helper import get_cell_path_length
 from kqcircuits.util.geometry_json_encoder import GeometryJsonEncoder
@@ -82,7 +83,9 @@ def export_cell_netlist(cell, filename, pcell=None, alt_netlists=None):
             _export_cell_netlist_breakdown(cell, fnt, pcell, **alt_netlist)
 
 
-def _export_cell_netlist_breakdown(cell, filename, pcell, breakdown_list, inherit_id_on_circuit_flatten=False):
+def _export_cell_netlist_breakdown(
+    cell, filename, pcell, breakdown_list, inherit_id_on_circuit_flatten=False, include_floating_subcircuits=False
+):
     """A helper function of ``export_cell_netlist``, processes a single breakdown list."""
 
     # get LayoutToNetlist object
@@ -91,6 +94,7 @@ def _export_cell_netlist_breakdown(cell, filename, pcell, breakdown_list, inheri
     port_layers = [layout.layer(default_layers[f"{face_id}_ports"]) for face_id in faces_with_ports]
     shapes_iter = pya.RecursiveShapeIterator(layout, cell, port_layers)
     ltn = pya.LayoutToNetlist(shapes_iter)
+    ltn.include_floating_subcircuits = include_floating_subcircuits
     # text_enlargement>0 converts the texts into boxes so that their overlaps are detected as connections
     ltn.dss().text_enlargement = 1
     # parallel processing
@@ -100,6 +104,7 @@ def _export_cell_netlist_breakdown(cell, filename, pcell, breakdown_list, inheri
         connector_region = ltn.make_layer(layout.layer(default_layers[f"{face_id}_ports"]), f"connector_{face_id}")
         ltn.connect(connector_region)
     # extract netlist for the cell
+
     ltn.extract_netlist()
     # extract cell to circuit map for finding the netlist of interest
     cm = ltn.const_cell_mapping_into(layout, cell)
@@ -109,7 +114,15 @@ def _export_cell_netlist_breakdown(cell, filename, pcell, breakdown_list, inheri
     if circuit:
         log.info(f"Exporting netlist to {filename}")
         _export_netlist(
-            circuit, filename, ltn.internal_layout(), layout, cm, pcell, breakdown_list, inherit_id_on_circuit_flatten
+            circuit,
+            filename,
+            ltn.internal_layout(),
+            layout,
+            cm,
+            cell,
+            pcell,
+            breakdown_list,
+            inherit_id_on_circuit_flatten,
         )
     else:
         log.info(f"No circuit found for {cell.display_title()}")
@@ -135,6 +148,7 @@ def _export_netlist(
     internal_layout,
     original_layout,
     cell_mapping,
+    original_cell,
     pcell,
     breakdown_list,
     inherit_id_on_circuit_flatten=False,
@@ -147,8 +161,10 @@ def _export_netlist(
         internal_layout: pya layout object where the netlist cells are registered
         original_layout: pya Layout object where the original cells and pcells are registered
         cell_mapping: CellMapping object as given by pya LayoutToNetlist object
-        pcell: pya PCell object from which circuit was extracted
+        original_cell: Cell in ``original_layout`` (static or PCell) from which the circuit was extracted
+        pcell: PCell object from which circuit was extracted, parameters used for ``chip`` section of the netlist
         breakdown_list: a list of Elements to break down for the netlist
+        inherit_id_on_circuit_flatten
     """
 
     # first flatten subcircuits mentioned in elements to breakdown
@@ -170,14 +186,11 @@ def _export_netlist(
     subcircuits_for_export = {}
     used_internal_cells = set()
 
-    # selects last cell in the layout, which will contain all instances of all cells with user properties
-    *_, last_cell = original_layout.each_cell()
-
-    # retrieve all instances in last_cell hierarchy
+    # retrieve all instances in original_cell hierarchy
     # instances in original layout are identified by cell index and transformation
     # the concatenated transformation of instance's predecessors is stored as tuple's second element
     original_instances_by_cell_index = {}
-    instance_queue = list(last_cell.each_inst())
+    instance_queue = list(original_cell.each_inst())
     instance_queue = [(instance, pya.DCplxTrans.R0, None) for instance in instance_queue]
     while len(instance_queue) > 0:
         instance, instance_trans, id_property = instance_queue.pop(0)
@@ -301,11 +314,12 @@ def _export_netlist(
     if pcell.pcell_declaration() is not None:
         chip_params = pcell.pcell_parameters_by_name()
         chip_for_export["face_ids"] = chip_params.get("face_ids", [])
-        if {"face_boxes", "face_ids", "box"} <= set(chip_params.keys()):
-            for face_id, face_box in zip(chip_params["face_ids"], chip_params["face_boxes"]):
-                if face_box is None:
-                    face_box = chip_params["box"]
-                chip_for_export[f"{face_id}_face_dimensions"] = face_box
+        if {"frame_set_name", "face_ids"} <= set(chip_params.keys()):
+            frame_set = frame_sets[chip_params["frame_set_name"]]
+            for face_id in chip_params["face_ids"]:
+                if face_id in frame_set:
+                    face_box = frame_set[face_id].frame_box
+                    chip_for_export[f"{face_id}_face_dimensions"] = face_box
 
     with open(str(filename), "w", encoding="utf-8") as fp:
         json.dump(
@@ -345,11 +359,16 @@ def extract_circuits(cell_mapping, internal_cell, layout):
     if original_cell:
         is_pcell = original_cell.is_pcell_variant()
         circuit_for_export["is_pcell"] = is_pcell
-        pcell_parameters = original_cell.pcell_parameters_by_name()
-
-        # remove regardless if exists since it does not actually include more than base anyway
-        pcell_parameters.pop("refpoints", None)
         if is_pcell:
+            pcell_class = original_cell.pcell_declaration()
+            parameter_values = original_cell.pcell_parameters()
+            if hasattr(pcell_class, "coerce_parameters"):
+                parameter_values = pcell_class.coerce_parameters(layout, parameter_values)
+            pcell_parameters = {p.name: v for p, v in zip(pcell_class.get_parameters(), parameter_values)}
+
+            # remove regardless if exists since it does not actually include more than base anyway
+            pcell_parameters.pop("refpoints", None)
             circuit_for_export = {**circuit_for_export, **pcell_parameters}
         circuit_for_export["waveguide_length"] = get_cell_path_length(original_cell)
+        circuit_for_export["ports"] = get_all_ports(layout, original_cell)
     return circuit_for_export

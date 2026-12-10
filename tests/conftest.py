@@ -37,6 +37,8 @@ def get_simulation(layout):
     def get_sim(cls, **parameters):
         if issubclass(cls, Simulation):
             return cls(layout, **parameters)
+        if not hasattr(pya, "DTextWithProperties"):
+            pytest.skip("Skipped for KLayout version < 0.30, DTextWithProperties support is needed")
         return get_single_element_sim_class(cls)(layout, **parameters)
 
     return get_sim
@@ -46,7 +48,9 @@ def get_simulation(layout):
 def perform_test_ansys_export_produces_output_files(tmp_path, get_simulation):
     def perform_test_ansys_export_produces_output_implementation(cls, ansys_solution=None, **parameters):
         simulation = get_simulation(cls, **parameters)
-        bat_filename = export_ansys([(simulation, ansys_solution) if ansys_solution else simulation], path=tmp_path)
+        bat_filename = export_ansys(
+            [(simulation, ansys_solution) if ansys_solution else simulation], path=tmp_path, run_klayout_gui=False
+        )
         assert Path(bat_filename).exists()
 
     return perform_test_ansys_export_produces_output_implementation

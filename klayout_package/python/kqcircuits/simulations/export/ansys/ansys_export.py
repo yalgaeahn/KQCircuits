@@ -16,6 +16,7 @@
 # Please see our contribution agreements for individuals (meetiqm.com/iqm-individual-contributor-license-agreement)
 # and organizations (meetiqm.com/iqm-organization-contributor-license-agreement).
 
+import argparse
 import os
 import stat
 
@@ -29,17 +30,17 @@ from kqcircuits.simulations.export.simulation_export import (
     get_post_process_command_lines,
     get_combined_parameters,
     export_simulation_json,
+    export_simulation_oas,
 )
 from kqcircuits.simulations.export.simulation_validate import validate_simulation
-from kqcircuits.util.export_helper import write_commit_reference_file
+from kqcircuits.util.export_helper import write_commit_reference_file, open_with_klayout_or_default_application
 from kqcircuits.util.load_save_layout import save_layout
 from kqcircuits.defaults import ANSYS_EXECUTABLE, ANSYS_SCRIPT_PATHS
-from kqcircuits.simulations.simulation import Simulation
-from kqcircuits.simulations.cross_section_simulation import CrossSectionSimulation
+from kqcircuits.simulations.abstract_simulation import AbstractSimulation
 from kqcircuits.simulations.post_process import PostProcess
 
 
-def export_ansys_json(simulation: Union[Simulation, CrossSectionSimulation], solution: AnsysSolution, path: Path):
+def export_ansys_json(simulation: AbstractSimulation, solution: AnsysSolution, path: Path):
     """
     Export Ansys simulation into json and gds files.
 
@@ -51,7 +52,7 @@ def export_ansys_json(simulation: Union[Simulation, CrossSectionSimulation], sol
     Returns:
          Path to exported json file.
     """
-    if simulation is None or not isinstance(simulation, (Simulation, CrossSectionSimulation)):
+    if simulation is None or not isinstance(simulation, AbstractSimulation):
         raise ValueError("Cannot export without simulation")
 
     # write .gds file
@@ -118,6 +119,7 @@ def export_ansys_bat(
             'Remove-Item blocking_pids.xml"\n'
         )
 
+        print(f"Using ANSYS executable: {ANSYS_EXECUTABLE}", flush=True)
         # Commands for each simulation
         for i, json_filename in enumerate(json_filenames):
             # pylint: disable=consider-using-f-string
@@ -143,7 +145,7 @@ def export_ansys_bat(
 
 
 def export_ansys(
-    simulations: Sequence[Union[Simulation, Tuple[Simulation, AnsysSolution]]],
+    simulations: Sequence[Union[AbstractSimulation, Tuple[AbstractSimulation, AnsysSolution]]],
     path: Path,
     script_folder: str = "scripts",
     file_prefix: str = "simulation",
@@ -151,6 +153,7 @@ def export_ansys(
     import_script: str = "import_and_simulate.py",
     post_process: Optional[Union[PostProcess, Sequence[PostProcess]]] = None,
     use_rel_path: bool = True,
+    run_klayout_gui: bool = True,
     skip_errors: bool = False,
     **solution_params,
 ) -> Path:
@@ -166,6 +169,7 @@ def export_ansys(
         import_script: Name of import script file.
         post_process: List of PostProcess objects, a single PostProcess object, or None to be executed after simulations
         use_rel_path: Determines if to use relative paths.
+        run_klayout_gui: Open the exported simulation geometries in the KLayout GUI.
         skip_errors: Skip simulations that cause errors. Default is False.
 
             .. warning::
@@ -202,6 +206,16 @@ def export_ansys(
                     "Moreover, `skip_errors` enables visual inspection of failed and successful simulation "
                     "geometry files."
                 ) from e
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("-q", "--quiet", action="store_true")
+    args, _ = parser.parse_known_args()
+    if args.quiet:
+        run_klayout_gui = False
+
+    oas = export_simulation_oas(simulations, path, file_prefix=file_prefix)
+    if run_klayout_gui:
+        open_with_klayout_or_default_application(oas)
 
     return export_ansys_bat(
         json_filenames,

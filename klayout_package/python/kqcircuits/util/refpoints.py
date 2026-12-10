@@ -74,6 +74,18 @@ class Refpoints:
         """The [] operator to set a new reference point."""
         self.dict()[item] = value
 
+    def _key(self):
+        """Helper function for creating unique hashable object used in __eq__ and __hash__"""
+        return (type(self), frozenset(self.dict().items()))
+
+    def __eq__(self, other):
+        if not hasattr(other, "_key"):
+            return False
+        return self._key() == other._key()
+
+    def __hash__(self):
+        return hash(self._key())
+
     def items(self):
         """Returns a list of text-position pairs."""
         return self.dict().items()
@@ -143,7 +155,6 @@ class RefpointToEdgePort(RefpointToSimPort):
         capacitance=0,
         face=0,
         deembed_len=None,
-        junction=False,
         size=None,
         deembed_cross_section=None,
     ):
@@ -154,7 +165,6 @@ class RefpointToEdgePort(RefpointToSimPort):
             self.inductance,
             self.capacitance,
             self.deembed_len,
-            self.junction,
             self.size,
             self.deembed_cross_section,
         ) = (
@@ -163,7 +173,6 @@ class RefpointToEdgePort(RefpointToSimPort):
             inductance,
             capacitance,
             deembed_len,
-            junction,
             size,
             deembed_cross_section,
         )

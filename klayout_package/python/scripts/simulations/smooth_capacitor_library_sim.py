@@ -27,14 +27,12 @@ from kqcircuits.pya_resolver import pya
 from kqcircuits.simulations.post_process import PostProcess
 from kqcircuits.simulations.single_element_simulation import get_single_element_sim_class
 from kqcircuits.simulations.export.ansys.ansys_export import export_ansys
-from kqcircuits.simulations.export.simulation_export import cross_sweep_simulation, export_simulation_oas
+from kqcircuits.simulations.export.simulation_export import cross_sweep_simulation
 
 from kqcircuits.util.export_helper import (
     create_or_empty_tmp_directory,
     get_active_or_new_layout,
-    open_with_klayout_or_default_application,
 )
-
 
 # Prepare output directory
 dir_path = create_or_empty_tmp_directory(Path(__file__).stem + "_output")
@@ -66,16 +64,10 @@ export_parameters = {
 
 infinite = 1e30
 # Sweep ranges
-finger_numbers = [round(v, 5) for v in np.linspace(0.2, 5, 49)]
-chip_distances = [4, 5.5, 8, 16, infinite]
+finger_numbers = [round(v, 5) for v in np.linspace(0.2, 5, 25)]
+chip_distances = [4, 8, 16, infinite]
 a_def = [10]
 b_def = [6]
-
-num = 4
-finger_numbers_comp = [round((5 ** (1 / num)) ** i, 1) for i in range(-num, num + 1)]
-chip_distances_comp = [4, 8, infinite]
-as_comp = [2, 10, 20]
-bs_comp = [2, 6, 18, 32]
 
 # Get layout
 logging.basicConfig(level=logging.WARN, stream=sys.stdout)
@@ -106,27 +98,5 @@ if infinite in chip_distances:
         {"finger_control": finger_numbers, "a": a_def, "b": b_def, "a2": a_def, "b2": b_def},
     )
 
-# Compensation
-for n in finger_numbers_comp:
-    for d in chip_distances_comp:
-        sim_params = {**sim_parameters, "face_stack": ["1t1"] if d == infinite else ["1t1", "2b1"]}
-        for a in as_comp:
-            for b in bs_comp:
-                for a2 in as_comp:
-                    for b2 in bs_comp:
-                        if a in a_def and b in b_def and a2 in a_def and b2 in b_def:
-                            continue  # do not create defaults again
-                        if a + b > a2 + b2:
-                            continue  # due to symmetry, we can skip almost half of the simulations
-                        simulations += cross_sweep_simulation(
-                            layout,
-                            SimClass,
-                            sim_params,
-                            {"finger_control": [n], "chip_distance": [d], "a": [a], "b": [b], "a2": [a2], "b2": [b2]},
-                        )
-
 # Export Ansys files
 export_ansys(simulations, **export_parameters)
-
-# Write and open oas file
-open_with_klayout_or_default_application(export_simulation_oas(simulations, dir_path))

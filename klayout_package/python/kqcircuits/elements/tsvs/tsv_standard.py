@@ -30,9 +30,10 @@ class TsvStandard(Tsv):
 
     def build(self):
         tsv = circle_polygon(self.tsv_diameter / 2, self.n)
-        self.cell.shapes(self.get_layer("through_silicon_via")).insert(tsv)
-        self.cell.shapes(self.get_layer("through_silicon_via", 1)).insert(tsv)
+        face_across_substrate = self.face_across_sub()
+        self.cell.shapes(self.get_layer("through_silicon_via", self.active_face)).insert(tsv)
+        self.cell.shapes(self.get_layer("through_silicon_via", face_across_substrate)).insert(tsv)
         margin = circle_polygon(self.tsv_diameter / 2 + self.tsv_margin, self.n)
-        self.cell.shapes(self.get_layer("ground_grid_avoidance")).insert(margin)
-        self.cell.shapes(self.get_layer("ground_grid_avoidance", 1)).insert(margin)
+        self.cell.shapes(self.get_layer("ground_grid_avoidance", self.active_face)).insert(margin)
+        self.cell.shapes(self.get_layer("ground_grid_avoidance", face_across_substrate)).insert(margin)
         del self.refpoints["base"]

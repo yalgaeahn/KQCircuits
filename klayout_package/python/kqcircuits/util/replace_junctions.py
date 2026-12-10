@@ -146,6 +146,11 @@ def _print_surplus_junction_parameters(junction_schema_errors):
             logging.warning(f"for {junctions[:5]}\n")
 
 
+def _is_optional(key):
+    _OPTIONAL_MISSING_PARAMS = {"active_face", "stack_name"}
+    return str(key).strip().rsplit(".", 1)[-1] in _OPTIONAL_MISSING_PARAMS
+
+
 def _handle_missing_junction_parameters(junction_schema_errors, is_pcell, halt):
     """Format a message to show all missing parameter keys detected for each junction type
     and names the affected junctions, for entries where `junction_schema_errors` is not empty.
@@ -156,6 +161,9 @@ def _handle_missing_junction_parameters(junction_schema_errors, is_pcell, halt):
     error_text = ""
     for k, v in junction_schema_errors.items():
         missing_fields, junctions = v["missing_fields"]
+        for key in list(missing_fields):
+            if _is_optional(key):
+                del missing_fields[key]
         if len(missing_fields) > 0:
             missing_fields_report = set(missing_fields.keys()) if halt else missing_fields
             error_text = (
@@ -388,9 +396,8 @@ def extract_junctions(
     # Need to know face of junctions before performing chip specific transformation,
     # because we need to know for which face we need to perform the marker position test
     if found_junctions:
-        chip_trans = _transformation_for_junction_face(
-            top_cell, found_junctions[0].parameters["face_ids"], old_translation=old_translation
-        )
+        face = found_junctions[0].parameters["face_ids"][found_junctions[0].parameters["active_face"]]
+        chip_trans = _transformation_for_junction_face(top_cell, [face], old_translation=old_translation)
         for jj in found_junctions:
             jj.trans = chip_trans * jj.trans
     _check_junction_names_unique(found_junctions)
@@ -482,9 +489,9 @@ def copy_one_layer_of_cell(
     translated so that bottom left corner is at origin. If `old_translation` is set to True,
     it will leave chip translation in place, only performing mirroring.
     """
-    # TODO: Assuming face of the junction determined by first element of 'face_ids'.
+    # TODO: Assuming face of the junction determined by active face.
     # Reconsider once multiface junctions are introduced.
-    faces_set = {j.parameters["face_ids"][0] for j in junctions}
+    faces_set = {j.parameters["face_ids"][j.parameters.get("active_face", 0)] for j in junctions}
     if len(faces_set) > 1:
         error_text = f"Detected inconsistent junction face assignments {faces_set}"
         logging.error(error_text)

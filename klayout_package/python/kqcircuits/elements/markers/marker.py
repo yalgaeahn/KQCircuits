@@ -28,8 +28,6 @@ class Marker(Element):
     """Base Class for Markers."""
 
     default_type = default_marker_type
-
-    diagonal_squares = Param(pdt.TypeInt, "Number of diagonal squares in the marker", 10)
     window = Param(pdt.TypeBoolean, "Window in airbridge flyover layer", False)
 
     @classmethod
@@ -40,11 +38,11 @@ class Marker(Element):
     def produce_geometry(self):
         """Produce common marker geometry."""
 
-        layer_gap = self.get_layer("base_metal_gap_wo_grid")
-        layer_pads = self.get_layer("airbridge_pads")
-        layer_flyover = self.get_layer("airbridge_flyover")
-        layer_gap_for_ebl = self.get_layer("base_metal_gap_for_EBL")
-        layer_protection = self.get_layer("ground_grid_avoidance")
+        layer_gap = self.get_layer("base_metal_gap_wo_grid", self.active_face)
+        layer_pads = self.get_layer("airbridge_pads", self.active_face)
+        layer_flyover = self.get_layer("airbridge_flyover", self.active_face)
+        layer_gap_for_ebl = self.get_layer("base_metal_gap_for_EBL", self.active_face)
+        layer_protection = self.get_layer("ground_grid_avoidance", self.active_face)
 
         def insert_to_main_layers(shape):
             self.cell.shapes(layer_gap).insert(shape)
@@ -99,21 +97,6 @@ class Marker(Element):
         if self.window:
             for alpha in [0, 1, 2, 3]:
                 self.cell.shapes(layer_flyover).insert(pya.DTrans(alpha) * aflw)
-
-        # marker diagonal
-        sqr = pya.DBox(
-            pya.DPoint(10, 10),
-            pya.DPoint(2, 2),
-        )
-        self.diagonals = pya.Region()
-        for i in range(5, 5 + self.diagonal_squares):
-            ds = pya.DCplxTrans(3, 0, False, pya.DVector(50 * i - 3 * 6, 50 * i - 3 * 6)) * sqr
-            insert_to_main_layers(ds)
-            self.cell.shapes(layer_pads).insert(ds)
-            self.diagonals += ds.to_itype(self.layout.dbu)
-            self.cell.shapes(layer_protection).insert(
-                pya.DCplxTrans(20, 0, False, pya.DVector(50 * i - 20 * 6, 50 * i - 20 * 6)) * sqr
-            )
 
     @classmethod
     def get_marker_locations(cls, cell_marker, **kwargs):

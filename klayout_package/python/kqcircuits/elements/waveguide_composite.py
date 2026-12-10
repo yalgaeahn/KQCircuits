@@ -125,7 +125,7 @@ class WaveguideComposite(Element):
         cell = super().create(layout, library, **parameters)
         setattr(cell, "segment_lengths", lambda: WaveguideComposite.get_segment_lengths(cell))
         setattr(cell, "segment_cells", lambda: WaveguideComposite.get_segment_cells(cell))
-
+        setattr(cell, "segment_instances", lambda: WaveguideComposite.get_segment_instances(cell))
         return cell
 
     @staticmethod
@@ -150,17 +150,35 @@ class WaveguideComposite(Element):
 
         Returns: A list of tuples (node_index: int, subcell: pya.Cell) ordered by node_index.
         """
-        layout = cell.layout()
+        return [(node_index, inst.cell) for node_index, inst in WaveguideComposite.get_segment_instances(cell)]
 
+    @staticmethod
+    def get_segment_instances(cell):
+        """Get the child instances a ``WaveguideComposite`` cell, ordered by node index.
+
+        The child instances include ``WaveguideCoplanar``, ``WaveguideCoplanarTaper`` and ``Meander`` cells for
+        straight, tapered and meandering segments, respectively, and any element cells that were inserted explicitly
+        (``element`` argument) or implicitly (changing ``a``, ``b`` or ``face_id``) at any ``Node``.
+
+        The ``node_index`` returned with each child instance is an index to the ``nodes`` parameter of the
+        ``WaveguideComposite`` cell. It points to the node that _created_ the subcell, which is the node following a
+        segment for regular ``WaveguideCoplanar`` segments, and the node that specified the element or parameter change
+        otherwise.
+
+        Note that there may be multiple child instances per node, and some nodes may not have associated instances (in
+        particular, regular ``WaveguideCoplanar`` segments are merged when possible). Child instances are returned in
+        the order in which they appear in the waveguide.
+
+        Args:
+            cell: A WaveguideComposite cell. Can be a PCell or static cell created from a PCell.
+
+        Returns: A list of tuples (node_index: int, instance: pya.Instance) ordered by node_index.
+        """
         segment_data = []
-
         for inst in cell.each_inst():
-            # Note: Using layout.cell(inst.cell_index) instead of inst.cell to work around KLayout issue #235
-            child_cell = layout.cell(inst.cell_index)
-
             node_index = inst.property("waveguide_composite_node_index")
             if node_index is not None:
-                segment_data.append((node_index, child_cell))
+                segment_data.append((node_index, inst))
 
         return list(sorted(reversed(segment_data), key=lambda x: x[0]))
 
@@ -289,23 +307,17 @@ class WaveguideComposite(Element):
         self._wg_start_pos = self._nodes[0].position
         self._wg_start_dir = self._node_entrance_direction(0)
 
-        self.old_id = self.face_ids[0]
-
         for i, node in enumerate(self._nodes):
             logging.debug(
                 f" Node #{i}: ({node.position.x:.2f}, {node.position.y:.2f}), {node.element.__class__},"
                 f" {node.params}"
             )
-            if "face_id" in node.params:
-                self.new_id = node.params["face_id"]
-            else:
-                self.new_id = self.old_id
 
             if "add_metal" in node.params:
                 self.add_metal = node.params["add_metal"]
 
             if node.element is None:
-                if self.new_id != self.old_id:
+                if node.params.get("face_id", self.face_ids[self.active_face]) != self.face_ids[self.active_face]:
                     self._add_layer_changing_element(i)
                 elif "a" in node.params or "b" in node.params:
                     self._add_taper(i)
@@ -313,8 +325,6 @@ class WaveguideComposite(Element):
                 self.check_node_type(node, i)
 
                 self._terminator(i)
-
-            self.old_id = self.new_id
 
         # pylint: disable=undefined-loop-variable
         if node.element is None:
@@ -343,7 +353,9 @@ class WaveguideComposite(Element):
         elif node.element is WaveguideCoplanarTaper:
             self._add_taper(i)
         elif node.element in [element_by_class_name(el) for el in node_editor_layer_changing_elements]:
-            self._add_layer_changing_element(i, node.element)
+            # make sure we are actually changing faces
+            if node.params.get("face_id", self.face_ids[self.active_face]) != self.face_ids[self.active_face]:
+                self._add_layer_changing_element(i, node.element)
         else:
             self._add_simple_element(i)
 
@@ -357,7 +369,9 @@ class WaveguideComposite(Element):
         if self.a == a and self.b == b:  # no change, just a Node
             return
 
-        taper_cell = self.add_element(WaveguideCoplanarTaper, **{**params, "a2": a, "b2": b, "m2": self.margin})
+        taper_cell = self.add_element(
+            WaveguideCoplanarTaper, **{**params, "a2": a, "b2": b, "m2": self.margin, "active_face": self.active_face}
+        )
         self._insert_cell_and_waveguide(ind, taper_cell)
 
         if "r" in node.params:
@@ -371,26 +385,28 @@ class WaveguideComposite(Element):
         node = self._nodes[ind]
         defaults = {k: v.default for k, v in element.get_schema().items()}
         params = {**defaults, **node.params}
-
-        if self.new_id == self.old_id:  # no change, just a Node
-            return
-
-        params["face_ids"] = [self.old_id, self.new_id]
-
+        params["active_face"] = self.active_face
+        params["face_ids"] = self.face_ids
+        params["stack_name"] = self.stack_name
+        if "exit_face" in params and "face_id" in node.params:
+            params["exit_face"] = self.face_ids.index(node.params["face_id"])
         # Allow face changing elements to change waveguide widths
         new_a, new_b = params.get("a", self.a), params.get("b", self.b)
         if not (new_a == self.a and new_b == self.b):
             params["a2"], params["b2"] = new_a, new_b
             params["a"], params["b"] = self.a, self.b
 
+        params["active_face"] = self.active_face
         fc_cell = self.add_element(element, **params)
 
+        old_face = self.face_ids[self.active_face]
+        new_face = node.params.get("face_id", self.face_ids[self.active_face])
         self._insert_cell_and_waveguide(
-            ind, fc_cell, inst_name=node.inst_name, before=f"{self.old_id}_port", after=f"{self.new_id}_port"
+            ind, fc_cell, inst_name=node.inst_name, before=f"{old_face}_port", after=f"{new_face}_port"
         )
 
         self.a, self.b = new_a, new_b
-        self.face_ids = [self.new_id]
+        self.active_face = self.face_ids.index(new_face)
 
         if "r" in node.params:
             self.r = params["r"]
@@ -420,6 +436,7 @@ class WaveguideComposite(Element):
         if ind == len(self._nodes) - 1:
             self._ta, self._tb = params["a2"], params["b2"]
 
+        params["active_face"] = self.active_face
         cell = self.add_element(AirbridgeConnection, **params)
         self._insert_cell_and_waveguide(ind, cell)
 
@@ -434,6 +451,7 @@ class WaveguideComposite(Element):
         node = self._nodes[ind]
         params = {**self.pcell_params_by_name(node.element), "taper_length": self.taper_length, **node.params}
 
+        params["active_face"] = self.active_face
         cell = self.add_element(node.element, **params)
         self._insert_cell_and_waveguide(ind, cell, node.inst_name, *node.align)
 
@@ -471,6 +489,7 @@ class WaveguideComposite(Element):
         cell_inst, ref = self.insert_cell(cell, trans)
         cell_inst.set_property("waveguide_composite_node_index", ind)
         if inst_name is not None:
+            cell_inst.set_property("id", inst_name)
             for name, value in ref.items():
                 self._child_refpoints[f"{inst_name}_{name}"] = value
 
@@ -502,6 +521,7 @@ class WaveguideComposite(Element):
             params["term1"] = 0
         if end_index != len(self._nodes) - 1 or self._nodes[end_index].element:
             params["term2"] = 0
+        params["active_face"] = self.active_face
         wg_cell = self.add_element(WaveguideCoplanar, **params)
         cell_inst, _ = self.insert_cell(wg_cell)
         cell_inst.set_property("waveguide_composite_node_index", end_index)
@@ -709,6 +729,7 @@ class WaveguideComposite(Element):
 
         if ab_len:
             params["bridge_length"] = ab_len
+        params["active_face"] = self.active_face
         ab_cell = self.add_element(Airbridge, **params)
         for x in xs:
             self.insert_cell(ab_cell, pya.DCplxTrans(1, get_angle(v_dir), False, start + x * v_dir))

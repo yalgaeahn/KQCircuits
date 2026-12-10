@@ -23,34 +23,35 @@ import logging
 import json
 import argparse
 import platform
-import copy
 
 from dataclasses import replace
 from pathlib import Path
-from typing import Sequence, Union, Tuple, Dict, Optional
+from typing import Sequence, Union, Tuple, Optional
 
 from kqcircuits.simulations.export.simulation_export import (
     copy_content_into_directory,
     get_post_process_command_lines,
     get_combined_parameters,
     export_simulation_json,
+    export_simulation_oas,
 )
 from kqcircuits.simulations.export.simulation_validate import validate_simulation
 from kqcircuits.util.load_save_layout import save_layout
-from kqcircuits.util.export_helper import write_commit_reference_file
+from kqcircuits.util.export_helper import write_commit_reference_file, open_with_klayout_or_default_application
 from kqcircuits.defaults import ELMER_SCRIPT_PATHS, KQC_REMOTE_ACCOUNT, SIM_SCRIPT_PATH
-from kqcircuits.simulations.simulation import Simulation
+from kqcircuits.simulations.abstract_simulation import AbstractSimulation
 from kqcircuits.simulations.cross_section_simulation import CrossSectionSimulation
 from kqcircuits.simulations.export.elmer.elmer_solution import ElmerEPR3DSolution, ElmerSolution, get_elmer_solution
+from kqcircuits.simulations.export.elmer.workflow import ElmerWorkflow, DEFAULT_FILE_PREFIX
 from kqcircuits.simulations.post_process import PostProcess
 
 
 def export_elmer_json(
-    simulation: Union[Simulation, CrossSectionSimulation],
+    simulation: AbstractSimulation,
     solution: ElmerSolution,
     path: Path,
-    workflow: dict,
     mesh_reuse_name: str | None = None,
+    workflow_file: str = "workflow.json",
 ):
     """
     Export Elmer simulation into json and gds files.
@@ -59,15 +60,15 @@ def export_elmer_json(
         simulation: The simulation to be exported.
         solution: The solution to be exported.
         path: Location where to write json and gds files.
-        workflow: Parameters for simulation workflow
         mesh_reuse_name: Name of a mesh to be reused from another simulation
+        workflow_file: Name of the file in `path` containing the workflow of the simulation
 
     Returns:
          Path to exported json file.
     """
     is_cross_section = isinstance(simulation, CrossSectionSimulation)
 
-    if simulation is None or not isinstance(simulation, (Simulation, CrossSectionSimulation)):
+    if simulation is None or not isinstance(simulation, AbstractSimulation):
         raise ValueError("Cannot export without simulation")
 
     # write .gds file
@@ -99,7 +100,7 @@ def export_elmer_json(
     json_data = {
         "name": full_name,
         "mesh_name": mesh_reuse_name if mesh_reuse_name else full_name,
-        "workflow": workflow,
+        "workflow_file": workflow_file,
         **sim_data,
         **sol_data,
         "sif_names": sif_names,
@@ -116,14 +117,14 @@ def export_elmer_json(
 
 
 def export_elmer_script(
-    json_filenames,
+    json_filenames: list[Path],
     path: Path,
-    workflow=None,
+    workflow: Optional[ElmerWorkflow] = None,
     script_folder: str = "scripts",
-    file_prefix: str = "simulation",
+    file_prefix: str = DEFAULT_FILE_PREFIX,
     script_file: str = "run.py",
-    post_process=None,
-    compile_elmer_modules=False,
+    post_process: list[PostProcess] | PostProcess | None = None,
+    compile_elmer_modules: bool = False,
 ):
     """
     Create script files for running one or more simulations.
@@ -144,14 +145,13 @@ def export_elmer_script(
         Path of exported main script file
     """
 
-    if workflow is None:
-        workflow = {}
-    sbatch = "sbatch_parameters" in workflow
+    workflow = ElmerWorkflow.from_any(workflow)
+    sbatch = bool(workflow.sbatch_parameters)
 
     use_sh = sbatch or platform.system() != "Windows"
     extension = ".sh" if use_sh else ".bat"
 
-    python_executable = workflow.get("python_executable", "python")
+    python_executable = workflow.python_executable
     main_script_filename = str(path.joinpath(file_prefix + extension))
     execution_script = Path(script_folder).joinpath(script_file)
 
@@ -277,10 +277,10 @@ def export_elmer_script(
                     ]
                 )
             )
-        sbatch_parameters = workflow["sbatch_parameters"]
+        sbatch_parameters = dict(workflow.sbatch_parameters)
 
-        parallelization_level = workflow["_parallelization_level"]
-        n_simulations = workflow["_n_simulations"]
+        parallelization_level = workflow._parallelization_level
+        n_simulations = workflow._n_simulations
         _n_workers = int(sbatch_parameters.pop("n_workers", 1))
 
         if parallelization_level == "full_simulation":
@@ -301,7 +301,7 @@ def export_elmer_script(
         if sbatch_parameters.get("--account", "project_0") == "project_0":
             sbatch_parameters["--account"] = KQC_REMOTE_ACCOUNT
 
-        common_keys = [k for k in sbatch_parameters.keys() if k.startswith("--")]
+        common_keys = [k for k in sbatch_parameters if k.startswith("--")]
         sbatch_settings_elmer = {k: sbatch_parameters.pop(k) for k in common_keys}
 
         sbatch_settings_meshes = sbatch_settings_elmer.copy()
@@ -377,7 +377,7 @@ def export_elmer_script(
         indep_mesh_scripts = []
         for i, json_filename in enumerate(json_filenames):
 
-            (simulation_name, mesh_name) = _get_from_json(json_filename, ["name", "mesh_name"])
+            simulation_name, mesh_name = _get_from_json(json_filename, ["name", "mesh_name"])
             python_run_cmd = f'{python_executable} -u "{execution_script}" "{Path(json_filename).relative_to(path)}"'
 
             def get_log_cmd(logfile_suffix, filename=simulation_name):
@@ -475,8 +475,8 @@ def export_elmer_script(
         ]
 
     else:  # local workflow
-        n_workers = workflow.get("n_workers", 1)
-        parallelization_level = workflow["_parallelization_level"]
+        n_workers = workflow.n_workers
+        parallelization_level = workflow._parallelization_level
         parallelize_workload = parallelization_level == "full_simulation" and n_workers > 1
 
         main_script_lines = []
@@ -496,11 +496,11 @@ def export_elmer_script(
 
         if parallelize_workload:
             export_kw = "export" if use_sh else "set"
-            main_script_lines.append(f"{export_kw} OMP_NUM_THREADS={workflow['elmer_n_threads']}\n")
+            main_script_lines.append(f"{export_kw} OMP_NUM_THREADS={workflow.elmer_n_threads}\n")
 
         full_sims, dependent_sims = [], []
         for i, json_filename in enumerate(json_filenames):
-            (simulation_name, mesh_name) = _get_from_json(json_filename, ["name", "mesh_name"])
+            simulation_name, mesh_name = _get_from_json(json_filename, ["name", "mesh_name"])
             python_run_cmd = f'{python_executable} "{execution_script}" "{Path(json_filename).relative_to(path)}"'
 
             def get_log_cmd(logfile_suffix, filename=simulation_name):
@@ -520,7 +520,7 @@ def export_elmer_script(
                 _sim_part_echo(i, "Elmer"),
                 f"{python_run_cmd} --only-elmer\n",
                 _sim_part_echo(i, "Paraview"),
-                f"{python_run_cmd} --only-paraview\n",
+                f"{python_run_cmd} --only-paraview >> log_files/paraview.log\n",
                 _sim_part_echo(i, "Write results json"),
                 f'{python_run_cmd} --write-project-results {get_log_cmd("write_project_results")}',
             ]
@@ -563,17 +563,15 @@ def export_elmer_script(
 def export_elmer(
     simulations: Sequence[
         Union[
-            Simulation,
-            Tuple[Simulation, ElmerSolution],
-            CrossSectionSimulation,
-            Tuple[CrossSectionSimulation, ElmerSolution],
+            AbstractSimulation,
+            Tuple[AbstractSimulation, ElmerSolution],
         ]
     ],
     path: Path,
     script_folder: str = "scripts",
-    file_prefix: str = "simulation",
+    file_prefix: str = DEFAULT_FILE_PREFIX,
     script_file: str = "run.py",
-    workflow: Optional[Dict] = None,
+    workflow: Optional[ElmerWorkflow] = None,
     skip_errors: bool = False,
     post_process: Optional[Union[PostProcess, Sequence[PostProcess]]] = None,
     **solution_params,
@@ -587,7 +585,7 @@ def export_elmer(
         script_folder: Path to the Elmer-scripts folder.
         file_prefix: File prefix of the script file to be created.
         script_file: Name of the script file to run.
-        workflow: Parameters for simulation workflow
+        workflow: An instance of ElmerWorkflow that defines the parameters for simulation workflow
         skip_errors: Skip simulations that cause errors. (Default: False)
 
             .. warning::
@@ -611,6 +609,7 @@ def export_elmer(
 
     write_commit_reference_file(path)
     copy_content_into_directory(script_paths, path, script_folder)
+    workflow_file = workflow.write(path, file_prefix).name
 
     def make_names_elmer_compatible(sim, sol):
         """Replace dots with dashes and make lowercase"""
@@ -634,26 +633,19 @@ def export_elmer(
     mesh_reuse_name = n_sim * [None]
     for i in range(n_sim):
         for j in range(i):
-            if (
-                sim_objects[i] == sim_objects[j]
-                and sol_objects[i].mesh_size == sol_objects[j].mesh_size
-                and sol_objects[i].mesh_optimizer == sol_objects[j].mesh_optimizer
-                and sol_objects[i].tool == sol_objects[j].tool
-            ):
-                mesh_reuse_name[i] = (
-                    mesh_reuse_name[j] if mesh_reuse_name[j] else (sim_objects[j].name + sol_objects[j].name)
-                )
+            if sim_objects[i].geometry_equals_to(sim_objects[j]) and sol_objects[i].mesh_equals_to(sol_objects[j]):
+                mesh_reuse_name[i] = mesh_reuse_name[j] or (sim_objects[j].name + sol_objects[j].name)
                 break
 
-    if workflow["delete_meshes"] and any(mesh_reuse_name):
-        raise NotImplementedError('workflow["delete_meshes"] is not supported with Solution sweeps')
+    if workflow.delete_meshes and any(mesh_reuse_name):
+        raise NotImplementedError("workflow.delete_meshes is not supported with Solution sweeps")
 
     json_filenames = []
     for simulation, solution, mesh_reuse in zip(sim_objects, sol_objects, mesh_reuse_name):
         validate_simulation(simulation, solution)
 
         try:
-            json_filenames.append(export_elmer_json(simulation, solution, path, workflow, mesh_reuse))
+            json_filenames.append(export_elmer_json(simulation, solution, path, mesh_reuse, workflow_file))
         except (IndexError, ValueError, Exception) as e:  # pylint: disable=broad-except
             if skip_errors:
                 logging.warning(
@@ -667,6 +659,10 @@ def export_elmer(
                     "Moreover, `skip_errors` enables visual inspection of failed and successful simulation "
                     "geometry files."
                 ) from e
+
+    oas = export_simulation_oas(simulations, path, file_prefix=file_prefix)
+    if workflow.run_klayout_gui:
+        open_with_klayout_or_default_application(oas)
 
     return export_elmer_script(
         json_filenames,
@@ -704,9 +700,7 @@ def _update_elmer_workflow(simulations, common_solution, workflow):
     Returns:
         Updated workflow
     """
-    if workflow is None:
-        workflow = {}
-    workflow = copy.deepcopy(workflow)
+    workflow = ElmerWorkflow.from_any(workflow)
     parallelization_level = "none"
     n_worker_lim = 1
     num_sims = len(simulations)
@@ -722,21 +716,18 @@ def _update_elmer_workflow(simulations, common_solution, workflow):
         n_worker_lim = num_sims
         parallelization_level = "full_simulation"
 
-    workflow["_parallelization_level"] = parallelization_level
-    workflow["_n_simulations"] = n_worker_lim
+    workflow = workflow.updated(_parallelization_level=parallelization_level, _n_simulations=n_worker_lim)
 
-    if "sbatch_parameters" in workflow:
-        n_workers = workflow["sbatch_parameters"].get("n_workers", 1.0)
-        workflow["sbatch_parameters"]["n_workers"] = min(int(n_workers), n_worker_lim)
-        workflow.pop("elmer_n_processes", "")
-        workflow.pop("elmer_n_threads", "")
-        workflow.pop("n_workers", "")
-        workflow.pop("gmsh_n_threads", "")
+    if workflow.sbatch_parameters:
+        # With Slurm the resources are read from sbatch_parameters, the local settings are not used
+        n_workers = workflow.sbatch_parameters.get("n_workers", 1.0)
+        workflow = workflow.updated(
+            sbatch_parameters={**workflow.sbatch_parameters, "n_workers": min(int(n_workers), n_worker_lim)}
+        )
     else:
-
-        n_workers = workflow.get("n_workers", 1)
-        n_processes = workflow.get("elmer_n_processes", 1)
-        n_threads = workflow.get("elmer_n_threads", 1)
+        n_workers = workflow.n_workers
+        n_processes = workflow.elmer_n_processes
+        n_threads = workflow.elmer_n_threads
 
         if n_processes > 1 and n_threads > 1:
             logging.warning(
@@ -745,7 +736,6 @@ def _update_elmer_workflow(simulations, common_solution, workflow):
 
         # for the moment avoid psutil.cpu_count(logical=False)
         max_cpus = int(os.cpu_count() / 2 + 0.5)
-        workflow["local_machine_cpu_count"] = max_cpus
 
         if n_workers == -1:
             n_processes = 1 if n_processes == -1 else n_processes
@@ -764,31 +754,30 @@ def _update_elmer_workflow(simulations, common_solution, workflow):
         if requested_cpus > max_cpus:
             logging.warning(f"Requested more CPUs ({requested_cpus}) than available ({max_cpus})")
 
-        gmsh_n_threads = workflow.get("gmsh_n_threads", 1)
+        gmsh_n_threads = workflow.gmsh_n_threads
         if gmsh_n_threads == -1:
             if parallelization_level == "full_simulation":
                 gmsh_n_threads = max(max_cpus // n_workers, 1)
             else:
                 gmsh_n_threads = max_cpus
 
-        workflow["n_workers"] = n_workers
-        workflow["elmer_n_processes"] = n_processes
-        workflow["elmer_n_threads"] = n_threads
-        workflow["gmsh_n_threads"] = gmsh_n_threads
-
-        workflow["delete_meshes"] = workflow.get("delete_meshes", False)
+        workflow = workflow.updated(
+            n_workers=n_workers,
+            elmer_n_processes=n_processes,
+            elmer_n_threads=n_threads,
+            gmsh_n_threads=gmsh_n_threads,
+        )
 
     parser = argparse.ArgumentParser()
     parser.add_argument("-q", "--quiet", action="store_true")
     args, _ = parser.parse_known_args()
 
     if args.quiet:
-        workflow.update(
-            {
-                "run_gmsh_gui": False,  # For GMSH: if true, the mesh is shown after it is done
-                # (for large meshes this can take a long time)
-                "run_paraview": False,  # this is visual view of the results
-            }
+        workflow = workflow.updated(
+            run_gmsh_gui=False,  # For GMSH: if true, the mesh is shown after it is done
+            # (for large meshes this can take a long time)
+            run_paraview_gui=False,  # -q: paraview GUI is not opened; pvbatch creates screenshots
+            run_klayout_gui=False,
         )
 
     return workflow

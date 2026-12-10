@@ -16,15 +16,13 @@
 # Please see our contribution agreements for individuals (meetiqm.com/iqm-individual-contributor-license-agreement)
 # and organizations (meetiqm.com/iqm-organization-contributor-license-agreement).
 
-
 from kqcircuits.chips.chip import Chip
 from kqcircuits.elements.waveguide_composite import WaveguideComposite
 from kqcircuits.util.node import Node
 from kqcircuits.pya_resolver import pya
-from kqcircuits.util.parameters import Param, pdt, add_parameters_from
+from kqcircuits.util.parameters import Param, pdt
 
 
-@add_parameters_from(Chip, frames_enabled=[0, 1])
 class CrossingTwoface(Chip):
     """The PCell declaration for a CrossingTwoFace chip.
 
@@ -113,16 +111,16 @@ class CrossingTwoface(Chip):
         crossings = self.crossings  # must be even
         step = (launchers["PL-3-IN"][0].y - launchers["PL-3-OUT"][0].y) / (crossings - 0.5) / 2
         wiggle = self.crossing_length / 2.0 + 250
-
+        face_id_across_vacuum = self.face_id_across_vac()
         for i in range(crossings):
             nodes.append(Node((ref_x - wiggle, last_y)))
-            nodes.append(Node((ref_x_1, last_y), face_id=self.face_ids[1]))
-            nodes.append(Node((ref_x_2, last_y), face_id=self.face_ids[0]))
+            nodes.append(Node((ref_x_1, last_y), face_id=face_id_across_vacuum))
+            nodes.append(Node((ref_x_2, last_y), face_id=self.face_ids[self.active_face]))
             nodes.append(Node((ref_x + wiggle, last_y)))
             last_y -= step
             nodes.append(Node((ref_x + wiggle, last_y)))
-            nodes.append(Node((ref_x_2, last_y), face_id=self.face_ids[1]))
-            nodes.append(Node((ref_x_1, last_y), face_id=self.face_ids[0]))
+            nodes.append(Node((ref_x_2, last_y), face_id=face_id_across_vacuum))
+            nodes.append(Node((ref_x_1, last_y), face_id=self.face_ids[self.active_face]))
             nodes.append(Node((ref_x - wiggle, last_y)))
             last_y -= step
         nodes.append(Node((face1_box.p1.x + 100, self.refpoints["PL-3-OUT_port"].y), a=self.a, b=self.b))
@@ -140,14 +138,14 @@ class CrossingTwoface(Chip):
         ]
         for i in range(crossings):
             if i == 0 and self.meander_face == "Two Face":
-                nodes.append(Node((ref_x + wiggle, last_y), face_id=self.face_ids[1]))
+                nodes.append(Node((ref_x + wiggle, last_y), face_id=face_id_across_vacuum))
             else:
                 nodes.append(Node((ref_x + wiggle, last_y)))
             nodes.append(Node((ref_x - wiggle, last_y)))
             last_y -= step
             nodes.append(Node((ref_x - wiggle, last_y)))
             if i == range(crossings)[-1] and self.meander_face == "Two Face":
-                nodes.append(Node((ref_x + wiggle, last_y), face_id=self.face_ids[0]))
+                nodes.append(Node((ref_x + wiggle, last_y), face_id=face_id_across_vacuum))
             else:
                 nodes.append(Node((ref_x + wiggle, last_y)))
             last_y -= step

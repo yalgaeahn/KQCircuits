@@ -35,24 +35,25 @@ from kqcircuits.elements.element import get_refpoints
 from kqcircuits.elements.launcher import Launcher
 from kqcircuits.qubits.qubit import Qubit
 from kqcircuits.simulations.port import EdgePort, InternalPort
-from kqcircuits.simulations.simulation import Simulation
+from kqcircuits.simulations.simulation_from_cell import simulation_from_cell
 from kqcircuits.simulations.export.elmer.elmer_solution import ElmerVectorHelmholtzSolution
 from kqcircuits.simulations.export.elmer.elmer_export import export_elmer
+from kqcircuits.simulations.export.elmer.workflow import ElmerWorkflow
 from kqcircuits.simulations.export.elmer.mesh_size_helpers import refine_metal_edges
 
 
 def default_workflow():
-    """Return the default Elmer workflow used by the GUI export."""
-    return {
-        "run_gmsh_gui": True,
-        "run_elmergrid": True,
-        "run_elmer": True,
-        "run_paraview": True,
-        "python_executable": "python",
-        "gmsh_n_threads": -1,
-        "elmer_n_processes": -1,
-        "elmer_n_threads": 1,
-    }
+    """Return the default ElmerWorkflow used by the GUI export."""
+    return ElmerWorkflow(
+        run_gmsh_gui=True,
+        run_elmergrid=True,
+        run_elmer=True,
+        run_paraview=True,
+        python_executable="python",
+        gmsh_n_threads=-1,
+        elmer_n_processes=-1,
+        elmer_n_threads=1,
+    )
 
 
 def default_mesh_size():
@@ -316,7 +317,7 @@ def export_open_layout_to_elmer(
         mesh_size: Gmsh mesh size dictionary for the default solution, defaults to :func:`default_mesh_size`.
         solution: Elmer solution object, defaults to :func:`default_wave_equation_solution` built from
             ``target_frequency`` and ``mesh_size``.
-        workflow: Elmer workflow dictionary, defaults to :func:`default_workflow`.
+        workflow: ElmerWorkflow object, defaults to :func:`default_workflow`.
         margin: distance in micrometers added around the geometry on sides without a launcher.
 
     Returns:
@@ -334,7 +335,7 @@ def export_open_layout_to_elmer(
         raise FileExistsError(f"Simulation folder already exists: {path}. Remove it or choose another path.")
     path.mkdir(parents=True)
     box = simulation_box(top_cell, ports, edge_directions, edge_footprints, margin)
-    simulation = Simulation.from_cell(top_cell, name=name, box=box, ports=ports)
+    simulation = simulation_from_cell(top_cell, name=name, box=box, ports=ports)
     if solution is None:
         solution = default_wave_equation_solution(target_frequency, mesh_size)
     return export_elmer([(simulation, solution)], path, workflow=default_workflow() if workflow is None else workflow)

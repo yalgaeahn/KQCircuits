@@ -57,14 +57,15 @@ class TsvEllipse(Tsv):
             )
             for a in (x / n * 2 * math.pi for x in range(0, n + 1))
         ]
+        face_across_substrate = self.face_across_sub()
 
         tsv_region = pya.Region(pya.DPolygon(tsv_pts).to_itype(self.layout.dbu))
 
-        self.cell.shapes(self.get_layer("ground_grid_avoidance")).insert(
+        self.cell.shapes(self.get_layer("ground_grid_avoidance", self.active_face)).insert(
             tsv_region.sized(self.tsv_margin / self.layout.dbu, self.tsv_margin / self.layout.dbu, 2)
         )
-        self.cell.shapes(self.get_layer("ground_grid_avoidance", 1)).insert(
+        self.cell.shapes(self.get_layer("ground_grid_avoidance", face_across_substrate)).insert(
             tsv_region.sized(self.tsv_margin / self.layout.dbu, self.tsv_margin / self.layout.dbu, 2)
         )
-        self.cell.shapes(self.get_layer("through_silicon_via")).insert(tsv_region)
-        self.cell.shapes(self.get_layer("through_silicon_via", 1)).insert(tsv_region)
+        self.cell.shapes(self.get_layer("through_silicon_via", self.active_face)).insert(tsv_region)
+        self.cell.shapes(self.get_layer("through_silicon_via", face_across_substrate)).insert(tsv_region)

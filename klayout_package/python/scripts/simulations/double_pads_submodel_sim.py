@@ -23,19 +23,17 @@ from pathlib import Path
 
 from kqcircuits.pya_resolver import pya
 from kqcircuits.simulations.export.elmer.elmer_export import export_elmer
-from kqcircuits.simulations.export.simulation_export import export_simulation_oas
+from kqcircuits.simulations.export.elmer.workflow import ElmerWorkflow
 from kqcircuits.simulations.post_process import PostProcess
 from kqcircuits.simulations.single_element_simulation import get_single_element_sim_class
 from kqcircuits.util.export_helper import (
     create_or_empty_tmp_directory,
     get_active_or_new_layout,
-    open_with_klayout_or_default_application,
 )
 from kqcircuits.simulations.export.elmer.elmer_solution import ElmerEPR3DSolution
 from kqcircuits.simulations.export.elmer.mesh_size_helpers import refine_metal_edges
 from kqcircuits.qubits.double_pads import DoublePads
 from kqcircuits.util.refpoints import RefpointToInternalPort, WaveguideToSimPort
-
 
 dir_path = create_or_empty_tmp_directory(Path(__file__).stem + "_output")
 
@@ -124,7 +122,7 @@ junction_sim_zoomed = SimClassManhattan(
 solution = ElmerEPR3DSolution(
     voltage_excitations=voltages,
     mesh_size=refine_metal_edges(5.0, 0.5),
-    p_element_order=1,
+    p_element_order=2,
     save_elmer_data=True,
     mg_smoother="CG" if parallel_elmer else "SGS",
 )
@@ -147,7 +145,7 @@ junction_sim_sol = [
     (junction_sim_zoomed, submodel_solution_zoomed),
 ]
 
-workflow = {"elmer_n_processes": -1 if parallel_elmer else 1, "gmsh_n_threads": -1}
+workflow = ElmerWorkflow(elmer_n_processes=-1 if parallel_elmer else 1, gmsh_n_threads=-1)
 
 pp = PostProcess(
     "produce_epr_table.py",
@@ -159,5 +157,3 @@ pp = PostProcess(
 )
 
 export_elmer(junction_sim_sol, path=dir_path, workflow=workflow, post_process=pp)
-
-open_with_klayout_or_default_application(export_simulation_oas(junction_sim_sol, dir_path))

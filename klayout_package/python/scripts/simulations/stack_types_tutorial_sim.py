@@ -28,14 +28,13 @@ from kqcircuits.elements.tsvs.tsv_standard import TsvStandard
 from kqcircuits.pya_resolver import pya
 from kqcircuits.simulations.export.ansys.ansys_export import export_ansys
 from kqcircuits.simulations.export.elmer.elmer_export import export_elmer
+from kqcircuits.simulations.export.elmer.workflow import ElmerWorkflow
 from kqcircuits.simulations.export.elmer.mesh_size_helpers import refine_metal_edges
-from kqcircuits.simulations.export.simulation_export import export_simulation_oas
 
 from kqcircuits.simulations.simulation import Simulation
 from kqcircuits.util.export_helper import (
     create_or_empty_tmp_directory,
     get_active_or_new_layout,
-    open_with_klayout_or_default_application,
 )
 from kqcircuits.util.parameters import Param, pdt
 
@@ -78,7 +77,7 @@ class TutorialSim(Simulation):
 
         # create capacitors
         for face in self.capacitor_faces:
-            cell = self.add_element(SmoothCapacitor, face_ids=[face])
+            cell = self.add_element(SmoothCapacitor, active_face=face)
             cap_trans = pya.DTrans(0, False, self.box.center().x, element_y)
             element_y += self.box.height() / (number_of_elements + 1)
             _, refp = self.insert_cell(cell, cap_trans)
@@ -91,16 +90,23 @@ class TutorialSim(Simulation):
             port_count += 2
 
         # create flip chip connectors
-        for faces in self.connector_faces:
-            cell = self.add_element(FlipChipConnectorRf, face_ids=faces)
+        for face_id in self.connector_faces:
+            face = self.face_ids.index(face_id)
+            opposite_face = self.face_across_vac(face)
+            opposite_face_id = self.face_ids[opposite_face]
+            cell = self.add_element(FlipChipConnectorRf, active_face=face)
             cap_trans = pya.DTrans(0, False, self.box.center().x, element_y)
             element_y += self.box.height() / (number_of_elements + 1)
             _, refp = self.insert_cell(cell, cap_trans)
             self.produce_waveguide_to_port(
-                refp["1t1_port"], refp["1t1_port_corner"], port_count, "left", face=self.face_ids.index(faces[0])
+                refp[f"{face_id}_port"], refp[f"{face_id}_port_corner"], port_count, "left", face=face
             )
             self.produce_waveguide_to_port(
-                refp["2b1_port"], refp["2b1_port_corner"], port_count + 1, "right", face=self.face_ids.index(faces[1])
+                refp[f"{opposite_face_id}_port"],
+                refp[f"{opposite_face_id}_port_corner"],
+                port_count + 1,
+                "right",
+                face=opposite_face,
             )
             port_count += 2
 
@@ -134,8 +140,9 @@ class TutorialSim(Simulation):
             element_y += self.box.height() / (number_of_elements + 1)
 
         # create through silicon via
-        for faces in self.tsv_faces:
-            cell = self.add_element(TsvStandard, face_ids=faces)
+        for face_id in self.tsv_faces:
+            face = self.face_ids.index(face_id)
+            cell = self.add_element(TsvStandard, active_face=face)
             trans = pya.DTrans(0, False, self.box.center().x, element_y)
             _, refp = self.insert_cell(cell, trans)
             element_y += self.box.height() / (number_of_elements + 1)
@@ -178,7 +185,7 @@ simulations = [
         **sim_parameters,
         name="02-two_face",
         face_stack=["1t1", "2b1"],
-        connector_faces=[["1t1", "2b1"]],
+        connector_faces=["1t1"],
         use_internal_ports=False,
         metal_height=1.0,
         substrate_material=["silicon", "sapphire"],
@@ -193,7 +200,7 @@ simulations = [
         **sim_parameters,
         name="03-three_face",
         face_stack=["1t1", "2b1", "2t1"],
-        connector_faces=[["1t1", "2b1"]],
+        connector_faces=["1t1"],
         text_faces=["2t1"],
         metal_height=1.0,
         dielectric_height=[0, 0, 1.0],
@@ -207,7 +214,7 @@ simulations = [
         airbridge_faces=["1t1"],
         capacitor_faces=["1b1", "2b1"],
         text_faces=["2t1"],
-        tsv_faces=[["1b1", "1t1"]],
+        tsv_faces=["1b1"],
         lower_box_height=1000,
         hollow_tsv=1.0,
         metal_height=[0.0, 1.0, 0.0, 1.0],
@@ -221,7 +228,7 @@ simulations = [
         airbridge_faces=["1t1"],
         capacitor_faces=["1b1", "2b1"],
         text_faces=["2t1"],
-        tsv_faces=[["1b1", "1t1"]],
+        tsv_faces=["1b1"],
         chip_distance=[10.0, 20.0],
         substrate_height=[100.0, 200.0, 300.0],
         metal_height=[0.0, 1.0, 0.0, 1.0],
@@ -246,9 +253,6 @@ elif export_tool == "elmer":
     export_elmer(
         simulations,
         path=dir_path,
-        workflow={"run_gmsh_gui": True},
+        workflow=ElmerWorkflow(run_gmsh_gui=True),
         mesh_size=refine_metal_edges(10.0),
     )
-
-# Write and open oas file
-open_with_klayout_or_default_application(export_simulation_oas(simulations, dir_path))

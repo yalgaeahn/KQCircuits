@@ -133,6 +133,11 @@ class ElmerSolution(Solution):
         if self.mesh_optimizer == {}:
             object.__setattr__(self, "mesh_optimizer", {"method": "Netgen"})
 
+    def mesh_equals_to(self, other):
+        """Check whether the meshes between two Solution instances are the same"""
+        mesh_keys = ["mesh_size", "mesh_optimizer", "tool"]
+        return all(getattr(self, k) == getattr(other, k) for k in mesh_keys)
+
 
 @dataclass(kw_only=True, frozen=True)
 class ElmerVectorHelmholtzSolution(ElmerSolution):
@@ -253,6 +258,7 @@ class ElmerCrossSectionSolution(ElmerSolution):
     run_inductance_sim: bool = True
     voltage_excitations: list[float] | None = None
     electric_infinity_bc: bool = False
+    linear_system_preconditioning: str = "ILU2"  # overrides ElmerSolution default
 
 
 @dataclass(kw_only=True, frozen=True)

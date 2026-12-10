@@ -26,9 +26,7 @@ finally shows the simulation geometries in Klayout viewer.::
 
     from kqcircuits.qubits.swissmon import Swissmon
     from kqcircuits.simulations.single_element_simulation import get_single_element_sim_class
-    from kqcircuits.util.export_helper import get_active_or_new_layout, create_or_empty_tmp_directory, \
-        open_with_klayout_or_default_application
-    from kqcircuits.simulations.export.simulation_export import export_simulation_oas
+    from kqcircuits.util.export_helper import get_active_or_new_layout, create_or_empty_tmp_directory
     from kqcircuits.simulations.export.ansys.ansys_export import export_ansys
 
     SimClass = get_single_element_sim_class(Swissmon)  # Builds a simulation class for Swissmon
@@ -44,9 +42,6 @@ finally shows the simulation geometries in Klayout viewer.::
         'path': dir_path,  # path for the directory is the only mandatory parameter for the export functions
     }
     export_ansys(simulations, **export_parameters)
-
-    # Export the simulation geometries as OAS file and view in Klayout (optional)
-    open_with_klayout_or_default_application(export_simulation_oas(simulations, dir_path))
 
 The above script can be run as a regular python script, or in the KLayout macro editor.
 After the execution, the output files are written to a folder in the KQCircuits ``tmp`` directory.
@@ -127,7 +122,9 @@ KLayout, and run one of the following macros.
 
 Similarly, the simulation instances can be created from an existing KLayout Cell ``cell`` in code::
 
-    simulation = Simulation.from_cell(cell, name='Dev', margin=100)
+    simulation = simulation_from_cell(cell, name='Dev', margin=100)
 
-These methods export the geometry, but do not add any ports to the simulation.
-Hence, this can be useful if you want to manually create ports or make other changes for example in Ansys.
+This method exports the geometry, but doesn't add ports to the simulation by default.
+The ports can be created manually in Ansys after the geometry is exported, or
+they can be created in code and passed to `:func:`~kqcircuits.simulations.simulation_from_cell.simulation_from_cell``
+function.
