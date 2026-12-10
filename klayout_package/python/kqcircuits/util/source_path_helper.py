@@ -57,7 +57,7 @@ def get_extra_source_paths(raw_value=None):
 
 
 def get_scdevice_source_paths(primary_source_path):
-    """Auto-discover sibling source roots for the SCDevice umbrella layout."""
+    """Auto-discover sibling source roots for project repos wrapping KQCircuits."""
     primary_source_path = Path(primary_source_path).resolve()
     if len(primary_source_path.parts) < 4:
         return []
@@ -70,16 +70,17 @@ def get_scdevice_source_paths(primary_source_path):
     ):
         return []
 
-    scdevice_root = primary_source_path.parent.parent.parent.parent
-    scdevice_source_root = (scdevice_root / "scdevice_pcells").resolve()
+    repo_root = primary_source_path.parent.parent.parent.parent
+    scdevice_source_root = (repo_root / "scdevice_pcells").resolve()
     source_paths = [scdevice_source_root] if scdevice_source_root.is_dir() else []
-    projects_root = scdevice_root / "projects"
-    if projects_root.is_dir():
-        source_paths.extend(
-            project.resolve()
-            for project in sorted(projects_root.iterdir())
-            if project.is_dir() and (project / "__init__.py").is_file()
-        )
+    for container_name in ("projects", "src"):
+        container_root = repo_root / container_name
+        if container_root.is_dir():
+            source_paths.extend(
+                package.resolve()
+                for package in sorted(container_root.iterdir())
+                if package.is_dir() and (package / "__init__.py").is_file()
+            )
     return source_paths
 
 

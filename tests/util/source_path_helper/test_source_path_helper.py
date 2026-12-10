@@ -145,3 +145,25 @@ def test_nested_project_adds_repository_to_import_path(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, 'path', [])
     ensure_source_path_parents_on_sys_path([source])
     assert sys.path == [str(tmp_path)]
+
+
+def test_src_layout_packages_are_discovered_and_resolved(tmp_path, monkeypatch):
+    from kqcircuits.util.source_path_helper import ensure_source_path_parents_on_sys_path
+    import sys
+
+    primary = _create_kqcircuits_source_root(tmp_path)
+    src_root = tmp_path / "src"
+    package = src_root / "modular_squad"
+    module = package / "chips" / "chip_v1.py"
+    module.parent.mkdir(parents=True)
+    (package / "__init__.py").touch()
+    module.touch()
+    (src_root / "not_a_package").mkdir()
+
+    assert get_scdevice_source_paths(primary) == [package.resolve()]
+    assert resolve_module_path(module, [package]) == "modular_squad.chips.chip_v1"
+    assert resolve_module_path("src/modular_squad/chips/chip_v1.py", [package]) == "modular_squad.chips.chip_v1"
+
+    monkeypatch.setattr(sys, "path", [])
+    ensure_source_path_parents_on_sys_path([package])
+    assert sys.path == [str(src_root.resolve())]
